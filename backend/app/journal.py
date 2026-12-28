@@ -6,6 +6,7 @@ from sqlalchemy import or_, select, update
 
 from . import storage
 from .db import Assignment, Candidate, Progress, Project, Run, Version, uid
+from .workspace import signature
 
 TERMINAL = {
     "delivered",
@@ -214,6 +215,11 @@ class Journal:
                     report = r.result["reports"][-1]
                     checks = report["checks"]
                     suite = r.result.get("suite", [])
+                    suite_id = r.result.get("suiteId")
+                    if suite_id and (
+                        report.get("suiteId") != suite_id or signature(suite) != suite_id
+                    ):
+                        raise Stale()
                     if (
                         not suite
                         or len(suite) != len(checks)
@@ -257,7 +263,6 @@ class Journal:
                             r.result.get("suite"),
                         ):
                             raise Stale()
-                    from .workspace import signature
 
                     parts = storage.unpack(storage.load(self.config, publication["artifact"]))
                     files = storage.sources(parts)

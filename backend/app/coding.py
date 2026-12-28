@@ -47,6 +47,11 @@ class Observations(BaseModel):
 
 class Direction(BaseModel):
     strategy: Literal["console", "collection", "custom"]
+    domain: Literal["product_orders", "simple_list", "other"]
+    delivery: Literal["ui", "api", "persistent"]
+    needs_exclusive_write: bool
+    record_fields: list[str] = Field(max_length=24)
+    reason: str = Field(max_length=220)
     modules: list[str] = Field(max_length=6)
     title: str = Field(max_length=50)
     accent: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
@@ -71,15 +76,55 @@ def route(roles, request):
     ).model_dump()
 
 
+def from_scratch(text):
+    return bool(
+        re.search(
+            r"从零|从头|从\s*0\s*开始|不(?:套用|使用|要|用|套)(?:任何|通用|内置|业务|现有|预设|代码|项目|的|\s)*模板"
+            r"|\b(?:from\s+scratch|without\s+(?:any\s+|a\s+)?templates?)\b",
+            text,
+            re.I,
+        )
+    )
+
+
+def choose_project(direction, text):
+    """Only opt in to a recipe when its data contract fits the primary task."""
+    use = direction["strategy"]
+    if from_scratch(text):
+        use = "custom"
+    elif use == "collection" and not (
+        direction["domain"] == "simple_list"
+        and direction["delivery"] == "persistent"
+        and not direction["needs_exclusive_write"]
+        and "title" in direction["record_fields"]
+        and set(direction["record_fields"]) <= {"title", "done", "notes"}
+        and not direction["extra_changes"]
+    ):
+        use = "custom"
+    elif use == "console" and not (
+        direction["domain"] == "product_orders" and direction["delivery"] == "persistent"
+    ):
+        use = "custom"
+    return {**direction, "strategy": use}
+
+
 def direct(roles, request):
-    return roles.ask(
+    choice = roles.ask(
         Direction,
-        "作为 ER，选择最接近需求的参考。console 是完整中文商品管理系统，含管理员/客户、库存、订单、销售、注册登录，"
-        "支持 SKU、上下架、商品编辑、库存、并发下单、多件结算、取消、权限校验、幂等、移动端和有效销售额统计。"
-        "给出项目 title 和十六进制 accent。extra_changes 只列用户明确要求且现有参考缺失的功能，若已满足则填空数组。"
-        "collection 是自定义记录管理后端。其他页面选 custom，模块为你要实现的实际子任务。",
+        "你是全栈 ER。默认 strategy=custom，从空白业务工程编写，只有完整匹配的业务才选择模板。"
+        "delivery=ui 仅前端，api 需要服务端，persistent 需要跨刷新保存。"
+        "domain=simple_list 仅适合一张清单，只有标题 title、完成布尔值 done、备注 notes，"
+        "且没有额外数据关系、校验规则、金额、计算或工作流。仅此时可选 collection。"
+        "domain=product_orders 仅限以商品、库存、客户下单和销售为主的管理系统，匹配时可用 console。"
+        "console 已包括首位管理员、买家、SKU、上下架、编辑、库存、并发下单、多件结算、取消、权限、幂等、销售汇总和移动端。"
+        "其余全部为 other 和 custom。需要持久化绝不是选择 collection 的理由。"
+        "record_fields 列真实存储字段，清单可映射为 title/done/notes，不得将其他字段塞入 notes。"
+        "needs_exclusive_write 仅在业务要求并发争用时只能有一笔成功时为真。"
+        "modules 列业务模块，extra_changes 只写复用后仍缺失的业务能力，不写主题定制。"
+        "reason 用中文简述适配原因，title 为项目名，accent 为十六进制颜色。",
         request,
-    ).model_dump()
+    )
+    return choose_project(choice.model_dump(), request["用户"])
 
 
 def independent(roles, request, commerce, review=False):
@@ -161,10 +206,46 @@ def feedback(files, tool, old, windows):
 
 
 def edit(roles, request, files, old, previous, check):
+    direction = request.get("实施建议") or {}
+    standalone = (
+        direction.get("strategy") == "custom" and not json.loads(old["project.json"])["modules"]
+    )
+    guide = (
+        (
+            "本项目使用空白业务底座。不要调用 reference。请按需求直接编写项目，无需寻找相似示例。"
+            "已有前后端入口和数据库连接。保持 frontend/src/http.ts 只读，api('items',body,'POST') 自动添加 /api/，返回 JSON。"
+            "在 backend/app/api.py 定义 router=APIRouter() 并挂载业务端点，主入口已自动添加 /api 前缀。"
+            "需要持久化时请自行定义真实业务字段、约束、索引，写入 models.py 和对应的 Alembic 迁移。首次迁移 down_revision=None。"
+            "数据库模型与迁移必须逐项吻合，时间和计算由服务端验证，互斥写入用事务保障。保持前后端字段一致。"
+            "有复杂需求可分两批，先写后端和迁移，再实现可交互 UI。按验收标准和 controls 保留字面预期。列表的 data-test 应放在包含各行的容器上，避免仅标在标题上。移动端检查表格溢出。"
+        )
+        if standalone
+        else (
+            "优先沿用现有模块。已挂载的 collection 使用 GET/POST entries、PUT/DELETE entries/{id}，字段 title/done/notes。"
+            "使用 console 时保留其控件名称和行为。已有参考未覆盖的功能必须自行实现。"
+        )
+    )
     dialogue = {
         "任务": request,
         "目录及版本": summary(files),
-        "参考库": {k: v[0] for k, v in CATALOG.items()},
+        "参考库": {} if standalone else {k: v[0] for k, v in CATALOG.items()},
+        "模型": files.get("backend/app/models.py", "")[:3000],
+        "子路由": {
+            k: v[:2200]
+            for k, v in list(files.items())
+            if standalone
+            and k.startswith("backend/app/")
+            and k.endswith(".py")
+            and k
+            not in (
+                "backend/app/api.py",
+                "backend/app/main.py",
+                "backend/app/db.py",
+                "backend/app/models.py",
+            )
+            and v
+            and len(files) < 40
+        },
         "上一次工具结果": previous,
         "已完成修改": [
             k
@@ -187,14 +268,10 @@ def edit(roles, request, files, old, previous, check):
         "check 触发实际工程检查并返回结果，finish 后仍有最终编译自检。禁止更改测试目标。"
         "frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"
-        "使用 collection 时，直接复用 app/collection.py 已经挂载的 CRUD，无需增加等价路由，不得改坏原接口。调用 api('entries') 不要再拼 /api/。"
-        "优先复用已选的参考，只增量修改用户要求的地方。console 已实现注册、商品、并发库存、下单取消、销售，"
-        "保留已有 data-test，不能根据计划重命名现有控件，补充缺失功能即可。"
-        "如果已满足只需定制 frontend/src/project.json 的 title 和 accent，再 finish。其他应用写出完整真实功能与精致响应式样式。"
         "前端 React19，frontend/src/App.tsx 默认导出 App，styles.css，lucide-react，本地 state，严格 TS。遵守计划的 data-test 与可见文案，测试交互用真实按钮。"
         "业务数据用 ./http 的 api，禁止 localStorage 和外网。后端 backend/app/api.py 的 router 前缀已为 /api，SQLAlchemy Base 与 transaction 从 .db 导入。"
         "接口用 Depends(transaction,scope='function') 在发送响应前提交，不能在客户端成功后才提交事务。新表在 backend/app/models.py 注册并在 backend/migrations/versions 下增加 Alembic 脚本。禁止直接执行 shell。"
-        "若用 collection，GET/POST /api/entries、PUT/DELETE /api/entries/{id}，写入 {title:string,done:boolean,notes:string}，返回含 id。",
+        + guide,
         dialogue,
     )
     observations = []
@@ -202,6 +279,8 @@ def edit(roles, request, files, old, previous, check):
     failed = False
     for tool in result.actions:
         try:
+            if tool.tool == "reference" and standalone:
+                raise ValueError("本项目从头开发，不能安装预制业务模块。请自行实现。")
             if tool.tool == "finish":
                 ready = not failed
                 break

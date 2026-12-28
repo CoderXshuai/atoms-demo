@@ -4,7 +4,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import coding, executor, history, storage
+from . import acceptance, coding, executor, history, storage
 from . import observations as qa_signals
 from .agents import Agents
 from .artifacts import preview
@@ -15,10 +15,24 @@ from .workspace import base, recipe, signature, validate
 
 
 def unique(cases):
-    by_name = {}
-    for c in cases:
-        by_name.setdefault(c["title"], c)
-    return list(by_name.values())
+    # A matching title is not enough to discard a mandatory check.
+    result = []
+    names = set()
+    seen = set()
+    for case in cases:
+        row = {k: v for k, v in case.items() if k != "image"}
+        key = signature(row)
+        if key in seen:
+            continue
+        seen.add(key)
+        title = row["title"]
+        n = 1
+        while row["title"] in names:
+            n += 1
+            row["title"] = f"{title}（{n}）"
+        names.add(row["title"])
+        result.append(row)
+    return result
 
 
 def verdict(rows, prior, repairs):
@@ -88,6 +102,7 @@ def perform(flow, parent):
         "偏好": scope.get("preferences"),
         "定位": selected,
         **coding.context(original),
+        "项目规则": files["AGENTS.md"],
     }
     if job["previous"]:
         ctx["当前验收标准"] = [(t["title"], t["expected"]) for t in job["previous"]]
@@ -122,9 +137,15 @@ def perform(flow, parent):
     def run(action, **kwargs):
         return executor.execute(config, files, action, cloud=remote, **kwargs)
 
+    surface = state.get("_surface", {})
+
     def build():
+        nonlocal surface
         validate(files)
         res = run("build")
+        surface = res.get("surface", {})
+        if not parent and not sample:
+            acceptance.preflight(state.get("_direction", {}), files, original, surface)
         dist = res["dist"]
         return preview(dist["index.html"], dist.__getitem__), res["elapsed"]
 
@@ -134,6 +155,9 @@ def perform(flow, parent):
         state["_work"] = key
         return {"artifact": key, "payload": payload}
 
+    def custom_creation():
+        return not parent and state.get("_direction", {}).get("strategy") == "custom"
+
     def qa_design(after=False):
         if not needs_model:
             return []
@@ -141,7 +165,29 @@ def perform(flow, parent):
         req = {"用户": ctx["用户"], "计划": state["plan"], "规则": files["AGENTS.md"]}
         if after:
             req.update(coding.context(files))
-        return coding.independent(roles, req, commerce, after)
+            req.update(
+                {
+                    "接口与数据表": surface,
+                    "本次改动": state.get("files", []),
+                    "已有场景": [t["title"] for t in state.get("_design", [])],
+                }
+            )
+        if not custom_creation():
+            return coding.independent(roles, req, commerce, after)
+        criteria = state["plan"]["acceptance"]
+        prior = state.get("_design", []) + state.get("_backend_checks", []) if after else []
+        req["对应标准"] = list(enumerate(criteria, 1))
+        req["尚无用例的标准"] = acceptance.missing_rules(prior, criteria)
+        for _ in range(2):
+            try:
+                new = coding.independent(roles, req, False, after)
+                missing = acceptance.missing_rules(prior + new, criteria)
+                if not after or not missing:
+                    return new
+                req["上次定义的问题"] = f"仍未覆盖标准 {missing}，请重新提交完整补测场景。"
+            except ValueError as exc:
+                req["上次定义的问题"] = str(exc)[:240]
+        return []
 
     def request():
         return {
@@ -240,7 +286,9 @@ def perform(flow, parent):
                 ctx["约定"] = (
                     "围绕用户目标制定可复测的控件与业务约定，保持已有功能，优先复用合适的参考模块。"
                 )
-                if "console" in ctx["已安装模块"] or re.search(
+                if coding.from_scratch(job["text"]) and not parent:
+                    ctx["约定"] = "从基础工程独立开发所有业务代码，定义可复测的控件与业务约定。"
+                elif "console" in ctx["已安装模块"] or re.search(
                     "商品.{0,5}订单|库存.{0,12}下单", job["text"]
                 ):
                     ctx["约定"] += (
@@ -283,21 +331,36 @@ def perform(flow, parent):
             ):
                 return
         elif phase == "direct":
-            direction = {"strategy": "console" if sample else "custom"}
+            direction = {"strategy": "console" if sample else "existing"}
             if needs_model and not parent:
                 direction = coding.direct(roles, request())
+            elif parent and not json.loads(files["project.json"])["modules"]:
+                direction = {"strategy": "custom"}
             if direction["strategy"] in ("console", "collection") and not parent:
                 recipe(files, direction["strategy"])
-                if direction.get("title"):
-                    files["frontend/src/project.json"] = json.dumps(
-                        {k: direction[k] for k in ("title", "accent")}, ensure_ascii=False
-                    )
+            if direction.get("title") and not parent:
+                files["frontend/src/project.json"] = json.dumps(
+                    {k: direction[k] for k in ("title", "accent")}, ensure_ascii=False
+                )
+            message = "已读取当前版本，沿用现有业务代码。"
+            if not parent:
+                message = {
+                    "custom": "没有完整匹配的业务模板，从基础工程编写业务代码。",
+                    "collection": "复用通用清单模块。",
+                    "console": "复用商品与订单模块。",
+                }[direction["strategy"]]
             if update(
                 "ER",
                 "workspace",
-                "已读取项目规则和工程文件，准备分模块实现。",
+                message,
                 "developing",
-                details={"_direction": direction},
+                details={
+                    "_direction": direction,
+                    "implementation": {
+                        "strategy": direction["strategy"] if not parent else "existing",
+                        "delivery": direction.get("delivery"),
+                    },
+                },
                 checkpoint=checkpoint(),
                 next_phase="code",
             ):
@@ -398,7 +461,7 @@ def perform(flow, parent):
                 advice.answer,
                 "developing",
                 details={
-                    "_direction": {"strategy": "custom", "approach": advice.answer},
+                    "_direction": {**state["_direction"], "approach": advice.answer},
                     "_replanned": True,
                 },
                 dispatch="replan",
@@ -446,13 +509,49 @@ def perform(flow, parent):
             sealed = dict(
                 artifact=key, commit=commit, manifest=signature(files), schema={"studio": True}
             )
+            inspect_api = bool(
+                roles
+                and not state.get("suite")
+                and surface.get("routes")
+                and state["_direction"]["strategy"] == "custom"
+            )
             if update(
                 "ER",
                 "build",
                 f"迁移、pytest、类型检查和 Vite 构建通过，用时 {elapsed} 秒。",
                 "reviewing",
-                details={"_sealed": sealed, "buildSeconds": elapsed, "draft": key},
+                details={
+                    "_sealed": sealed,
+                    "buildSeconds": elapsed,
+                    "draft": key,
+                    "_surface": surface,
+                },
                 checkpoint={**sealed, "payload": storage.pack(config.data_dir / key)},
+                next_phase="backend_design" if inspect_api else "review",
+            ):
+                return
+        elif phase == "backend_design":
+            try:
+                checks = acceptance.design(
+                    roles,
+                    job["text"],
+                    state["plan"],
+                    files["AGENTS.md"],
+                    surface,
+                    state["_direction"],
+                    state.get("_design", []),
+                )
+            except ExecutionError as exc:
+                return update(
+                    "QA", "missing_checks", str(exc), "blocked", details={"error": str(exc)}
+                )
+            if update(
+                "QA",
+                "backend_checks",
+                f"根据实际接口与业务表新增 {len(checks)} 组独立验收。",
+                "reviewing",
+                details={"_backend_checks": checks},
+                dispatch="backend-design",
                 next_phase="review",
             ):
                 return
@@ -461,6 +560,19 @@ def perform(flow, parent):
             suite = state.get("suite")
             if not suite:
                 extra = qa_design(True)
+                if custom_creation():
+                    initial = state.get("_design", [])
+                    api_cases = state.get("_backend_checks", [])
+                    missing = acceptance.missing_rules(
+                        initial + api_cases + extra, state["plan"]["acceptance"]
+                    )
+                    if not initial or not extra or missing:
+                        message = "QA 缺少独立页面场景或补测，暂停采纳。"
+                        if missing:
+                            message = f"验收标准 {missing} 尚无关联断言，暂停采纳。"
+                        return update(
+                            "QA", "missing_checks", message, "blocked", details={"error": message}
+                        )
                 removed = state["plan"].get("replaced_expectations", [])
                 prior = [c for i, c in enumerate(job["previous"], 1) if i not in removed]
                 if static:
@@ -473,12 +585,10 @@ def perform(flow, parent):
                     + state.get("_proposed", [])
                     + state.get("_design", [])
                     + extra
+                    + state.get("_backend_checks", [])
                     + contract(files)
                     + state.get("_visual", [])
                 )
-                # A previous visual request applies to one candidate only.
-                for case in suite:
-                    case.pop("image", None)
                 if roles and re.search(
                     r"视觉复核|对照设计稿|截图验收|视觉验收|我来确认|由我确认|人工确认|手动确认",
                     job["text"],
@@ -497,7 +607,7 @@ def perform(flow, parent):
                 "freeze",
                 f"已绑定 Git 提交 {sealed['commit'][:8]} 和 {len(suite)} 项冻结检查。",
                 "testing",
-                details={"suite": suite, "bindings": bindings},
+                details={"suite": suite, "bindings": bindings, "suiteId": signature(suite)},
                 candidate=sealed,
                 dispatch=f"freeze-{flow.repairs}",
                 next_phase="test",
@@ -560,6 +670,7 @@ def perform(flow, parent):
                 decision = "verify"
             record = {
                 "attempt": flow.repairs,
+                "suiteId": state.get("suiteId"),
                 "checks": checks,
                 "manifest": sealed["manifest"],
                 "commit": sealed["commit"],

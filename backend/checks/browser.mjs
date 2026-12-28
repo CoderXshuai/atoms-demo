@@ -36,7 +36,8 @@ try {
     const runtimeErrors = []
     page.on('pageerror', (e) => runtimeErrors.push(e.message.slice(0, 180)))
     let actual = '',
-      category = 'business'
+      category = 'business',
+      failed = false
     try {
       await page.route('**/*', (route) => {
         const url = new URL(route.request().url())
@@ -75,12 +76,41 @@ try {
         if (s.action === 'reload') await page.reload()
         else if (s.action === 'click') await el.click()
         else if (s.action === 'fill') await el.fill(s.value)
-        else if (s.action === 'select') await el.selectOption(s.value)
-        else if (s.action === 'wait') await el.filter({ hasText: s.value }).first().waitFor()
+        else if (s.action === 'select') {
+          await el.waitFor({ state: 'visible' })
+          const byValue = await el.evaluate(
+            (node, value) => Array.from(node.options).some((option) => option.value === value),
+            s.value,
+          )
+          await el.selectOption(byValue ? s.value : { label: s.value })
+        } else if (s.action === 'wait') await el.filter({ hasText: s.value }).first().waitFor()
         else throw Error('Unsupported action')
       }
-      const el = c.selector ? page.locator(c.selector).first() : find(c.target)
+      const targets = c.selector ? page.locator(c.selector).first() : find(c.target)
+      // A text assertion can refer to one row in a repeated list. Keep actions
+      // and property checks strict, and never concatenate text across rows.
+      const anyRow = c.contains && !c.property && !c.selector
+      let el = anyRow ? targets.first() : targets
       await el.waitFor({ state: 'visible' })
+      if (anyRow) {
+        for (let i = 0; i < 28; i++) {
+          const texts = await targets.evaluateAll((nodes) =>
+            nodes.map((n) =>
+              n.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ? n.innerText : null,
+            ),
+          )
+          const index = texts.findIndex((value) => typeof value === 'string' && compare(c, value))
+          if (index >= 0) {
+            el = targets.nth(index)
+            break
+          }
+          if (i === 27) {
+            actual = JSON.stringify(texts.slice(0, 5)).slice(0, 320)
+            throw Error('No visible row matched. Observed ' + actual)
+          }
+          await page.waitForTimeout(100)
+        }
+      }
       await el.scrollIntoViewIfNeeded()
       await page.evaluate(async () => {
         const entries = [...document.querySelectorAll('body,body *')]
@@ -100,7 +130,7 @@ try {
         await page.waitForTimeout(100)
       }
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2))
-        actual = 'Horizontal overflow'
+        throw Error('Horizontal overflow')
       if (c.image) {
         await el.evaluate(async (target) => {
           const text = target.textContent?.slice(0, 300)
@@ -129,7 +159,7 @@ try {
         if (image.length > 130000) throw Error('Screenshot exceeds limit')
         c.evidence = image.toString('base64')
       }
-      if (runtimeErrors.length) actual = 'Page error: ' + runtimeErrors[0]
+      if (runtimeErrors.length) throw Error('Page error: ' + runtimeErrors[0])
       if (
         compare(c, actual) &&
         !(await el.evaluate((n) => {
@@ -143,14 +173,15 @@ try {
           )
         }))
       )
-        actual = 'Target is obscured or transparent'
+        throw Error('Target is obscured or transparent')
     } catch (e) {
+      failed = true
       actual = e.message.split('\n').slice(0, 4).join(' ').slice(0, 240)
-      if (actual.includes('Timeout')) category = 'locator'
+      if (/Timeout|strict mode violation/.test(actual)) category = 'locator'
     } finally {
       await page.close()
     }
-    const passed = compare(c, actual)
+    const passed = !failed && compare(c, actual)
     rows.push({
       title: c.title,
       expected: c.expected,

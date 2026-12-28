@@ -92,17 +92,130 @@ def commerce(api):
     return "16/16"
 
 
+def scenario(case, api):
+    import re
+    from threading import Barrier
+
+    from psycopg import sql
+
+    actual = []
+    responses = []
+
+    def resolve(match):
+        value = responses[int(match.group(1)) - 1][match.group(2)]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", str(value)):
+            raise ValueError("Invalid resource reference")
+        return str(value)
+
+    for req in case["requests"]:
+        path = re.sub(r"\$(\d+)\.(\w+)", resolve, req["path"])
+
+        def send(path=path, req=req):
+            return api(path, req["method"], req["body"])
+
+        if req["parallel"]:
+            barrier = Barrier(2, timeout=8)
+
+            def start(_, barrier=barrier, send=send):
+                barrier.wait()
+                return send()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                replies = sorted(pool.map(start, range(2)), key=lambda x: x["code"])
+        else:
+            replies = [send()]
+        row = {"status": [r["code"] for r in replies]}
+        value = replies[0]["data"]
+        responses.append(value)
+        if req["field"]:
+            row["field"] = req["field"]
+            try:
+                for part in req["field"].split("."):
+                    value = value[int(part)] if isinstance(value, list) else value[part]
+                row["value"] = value
+            except (KeyError, IndexError, TypeError, ValueError):
+                row["missing"] = True
+        actual.append(row)
+    if case["queries"]:
+        with psycopg.connect() as db:
+            db.read_only = True
+            for query in case["queries"]:
+                stmt = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(query["table"]))
+                where = query["where"]
+                if where:
+                    stmt += sql.SQL(" WHERE ") + sql.SQL(" AND ").join(
+                        sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(key))
+                        for key in where
+                    )
+                count = db.execute(stmt, list(where.values())).fetchone()[0]
+                actual.append({"table": query["table"], "count": count})
+    return json.dumps(actual, ensure_ascii=False, separators=(",", ":"))[:3100]
+
+
+def initial_state(command):
+    # Copy only synthetic fixtures from the newly migrated QA database.
+    # Neither the stable database nor the runtime's credentials enter these snapshots.
+    import os
+    from pathlib import Path
+
+    from psycopg import sql
+
+    pg = Path(os.environ["ATOMS_LIB"]) / "pgserver/pginstall/bin"
+    with psycopg.connect() as db:
+        tables = [
+            sql.Identifier(t[0])
+            for t in db.execute(
+                "select tablename from pg_tables where schemaname='public' and tablename <> 'alembic_version'"
+            )
+        ]
+    if not tables:
+        return lambda: None
+    seed = command(
+        pg / "pg_dump",
+        "-Fc",
+        "--data-only",
+        "--exclude-table=public.alembic_version",
+        "--no-owner",
+        "--no-privileges",
+        "app",
+    )
+
+    def restore():
+        with psycopg.connect() as db:
+            db.execute(
+                sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(sql.SQL(",").join(tables))
+            )
+        command(
+            pg / "pg_restore",
+            "--data-only",
+            "--disable-triggers",
+            "--no-owner",
+            "-d",
+            "app",
+            "-e",
+            stdin=seed,
+        )
+
+    return restore
+
+
 def run(data, api, command):
     rows = []
     ui = []
+    paired = any(c.get("kind") == "commerce" for c in data["cases"])
+    restore = initial_state(command)
     for c in data["cases"]:
         kind = c.get("kind", "browser")
         if kind == "browser":
             ui.append(c)
             continue
         actual = ""
+        if kind in ("scenario", "collection", "commerce"):
+            restore()
         try:
-            if kind == "collection":
+            if kind == "scenario":
+                actual = scenario(c, api)
+            elif kind == "collection":
                 actual = collection(api)
             elif kind == "commerce":
                 actual = commerce(api)
@@ -139,22 +252,13 @@ def run(data, api, command):
             )
         )
     if ui:
-        # Allow the browser scenarios to bootstrap their own clean fixtures.
-        if any(c.get("kind") == "commerce" for c in data["cases"]):
-            with psycopg.connect() as db:
-                db.execute(
-                    "truncate accounts,products cascade; alter sequence products_id_seq restart with 1;"
-                )
         html = data["html"].replace(
             "default-src 'none';", "default-src 'none';connect-src 'self';", 1
         )
         # All generic scenarios start from the same migrated database.
         # The two reference role steps share one explicit commerce fixture.
-        reset = any(c.get("kind") == "collection" for c in data["cases"])
-        for group in [[c] for c in ui] if reset else [ui]:
-            if reset:
-                with psycopg.connect() as db:
-                    db.execute("truncate entries restart identity cascade")
+        for group in [ui] if paired else [[c] for c in ui]:
+            restore()
             result = command(
                 "node",
                 "checks/browser.mjs",

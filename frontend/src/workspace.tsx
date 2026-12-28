@@ -207,6 +207,34 @@ function Feed({ p }: { p: Detail }) {
     </div>
   )
 }
+function observation(value: string) {
+  try {
+    const rows = JSON.parse(value) as {
+      status?: number[]
+      table?: string
+      count?: number
+      field?: string
+      value?: unknown
+      missing?: boolean
+    }[]
+    return rows
+      .map((row, index) =>
+        row.table
+          ? row.table + ' 匹配 ' + row.count + ' 条'
+          : '请求 ' +
+            (index + 1) +
+            ' · HTTP ' +
+            row.status!.join(' / ') +
+            (row.field
+              ? ' · ' + row.field + ' = ' + (row.missing ? '字段缺失' : JSON.stringify(row.value))
+              : ''),
+      )
+      .join('；')
+  } catch {
+    return value
+  }
+}
+
 function Reports({ job }: { job: Job }) {
   const count = useApp((s) => s.project?.usage)
   const restored = useApp((s) => s.project?.runs.find((r) => r.id === job.result.sourceEvidence))
@@ -216,6 +244,19 @@ function Reports({ job }: { job: Job }) {
   return (
     <div className="reports">
       <h2>验收报告</h2>
+      {job.result.implementation && (
+        <p>
+          工程来源 ·{' '}
+          {
+            {
+              custom: '从基础工程编写',
+              console: '商品与订单模块',
+              collection: '通用清单模块',
+              existing: '已有项目',
+            }[job.result.implementation.strategy]
+          }
+        </p>
+      )}
       {restored && <p>已恢复 V{job.result.restoredFrom} 的代码和规则，以下是原版本的验收证据。</p>}
       <p>
         {statusText[job.status]} · QA 返修 {job.repairs} / 2 · 耗时 {duration} 秒
@@ -298,6 +339,7 @@ function Reports({ job }: { job: Job }) {
             )}
             {group.checks.map((c, i) => {
               const test = job.result.suite?.[i]
+              const backend = test?.kind === 'scenario'
               return (
                 <details key={i} open={!c.passed}>
                   <summary>
@@ -307,18 +349,46 @@ function Reports({ job }: { job: Job }) {
                     <ChevronDown />
                   </summary>
                   <div className="evidence">
-                    <p>
-                      步骤{' '}
-                      {test?.steps
-                        ?.map((s) =>
-                          s.action === 'reload'
-                            ? '刷新'
-                            : (s.action === 'click' ? '点击 ' : '输入 ' + s.value + ' → ') + s.target,
-                        )
-                        .join(' → ') || '打开页面'}
-                    </p>
-                    <p>预期 {c.expected}</p>
-                    <p>实测 {c.actual || '空内容'}</p>
+                    {!!test?.rules?.length && <p>关联验收标准 {test.rules.join('、')}</p>}
+                    {backend ? (
+                      <>
+                        {test.requests?.map((call, n) => (
+                          <p key={n}>
+                            请求 {n + 1} · {call.parallel ? '两路并发 · ' : ''}
+                            {call.method} /api/{call.path}{' '}
+                            {call.body != null && <code>{JSON.stringify(call.body)}</code>}
+                          </p>
+                        ))}
+                        {test.queries?.map((q, n) => (
+                          <p key={n}>
+                            核对数据表 {q.table} ·{' '}
+                            {Object.keys(q.where).length ? JSON.stringify(q.where) : '全部记录'}
+                          </p>
+                        ))}
+                      </>
+                    ) : test?.width ? (
+                      <p>
+                        步骤{' '}
+                        {test.steps
+                          ?.map((s) =>
+                            s.action === 'reload'
+                              ? '刷新'
+                              : s.action === 'click'
+                                ? '点击 ' + s.target
+                                : (s.action === 'wait'
+                                    ? '等待显示 '
+                                    : s.action === 'select'
+                                      ? '选择 '
+                                      : '输入 ') +
+                                  s.value +
+                                  ' → ' +
+                                  s.target,
+                          )
+                          .join(' → ') || '打开页面'}
+                      </p>
+                    ) : null}
+                    <p>预期 {backend ? observation(c.expected) : c.expected}</p>
+                    <p>实测 {backend ? observation(c.actual) : c.actual || '空内容'}</p>
                     {c.visual && <p>局部视觉复核 {c.visual}</p>}
                   </div>
                 </details>

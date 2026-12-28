@@ -53,7 +53,15 @@ export type Run = {
     files?: string[]
     version?: number
     error?: string
-    suite?: { steps: { action: string; target: string; value: string }[]; width: number }[]
+    implementation?: { strategy: 'custom' | 'console' | 'collection' | 'existing'; delivery?: string }
+    suite?: {
+      kind?: string
+      rules?: number[]
+      requests?: { method: string; path: string; body: unknown; parallel: boolean; field?: string }[]
+      queries?: { table: string; where: Record<string, unknown> }[]
+      steps?: { action: string; target: string; value: string }[]
+      width?: number
+    }[]
   }
 }
 export type Detail = Project & {

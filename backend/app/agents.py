@@ -74,6 +74,23 @@ class Suite(BaseModel):
     cases: list[Case] = Field(min_length=1, max_length=5)
 
 
+class LinkedCase(Case):
+    rules: list[int] = Field(min_length=1, max_length=8)
+
+
+class LinkedSuite(BaseModel):
+    cases: list[LinkedCase] = Field(min_length=1, max_length=5)
+
+
+def browser_contract(request):
+    if "对应标准" in request:
+        return LinkedSuite, (
+            "rules 仅填该用例动作和断言能实际验证的标准序号，从1开始。请覆盖全部可在页面操作验证的标准。"
+            "不同页面状态分别建立用例。列表标识应在包含行的容器上，不能假设多个行的文本可以合并。"
+        )
+    return Suite, ""
+
+
 class Agents:
     def __init__(self, config):
         import httpx
@@ -129,24 +146,29 @@ class Agents:
         schema = Revision if request.get("当前验收标准") else Plan
         return self.ask(
             schema,
-            "作为 Leader，输出中文目标、任务、精确可测的业务标准。controls 为 ER 与 QA 约定每个 data-test 标识及可见文案、交互后文案（小写英文短横线标识）。已有功能沿用标识。"
+            "作为 Leader，输出中文目标、任务、精确可测的业务标准。controls 为 ER 与 QA 约定每个 data-test 标识及可见文案、交互后文案（小写英文短横线标识）。已有功能沿用标识。列表标识应约定在包含行的容器上，避免列表标题和行混用标识。"
             "replaced_expectations 只填写用户明确要求废止或修改的原验收用例序号，从 1 开始，新增功能默认空数组。只在业务歧义会改变结果时填写 clarification，否则为 null。",
             request,
         )
 
     def design(self, request):
+        contract, linking = browser_contract(request)
         return self.ask(
-            Suite,
-            "作为 QA，在看到实现前独立设计 2 至 4 个交互用例。每个用例从初始页面开始。"
+            contract,
+            linking + "作为 QA，在看到实现前独立设计 2 至 4 个交互用例。每个用例从初始页面开始。"
             "width 只能为 390 或 1280，target 使用 data-test 属性值，预期为元素可见文本片段，click 的 value 置空。"
+            "每项从独立空数据开始，不能假设有种子、预先存在的记录、账号或其他测试留下的数据。先在本用例操作创建。"
+            "select 的 value 用 option 的实际值。不要假设默认日期，禁止直接定位尚未创建的行。"
             "严格按约定控件和值，验证用户操作导致的状态变化。持久化请求在保存后先用 wait 等待目标包含 value 文案，再 reload 并检查。reload 的 target 为 page。每条用例从独立数据开始。",
             request,
         )
 
     def review(self, request):
+        contract, linking = browser_contract(request)
         return self.ask(
-            Suite,
-            "作为 QA，审阅实现，基于需求额外补充 1 个边界或窄屏场景。不可改变已有场景预期。每次从新页面开始，width 只能为 390 或 1280，target 为 data-test，click 的 value 置空，断言使用可见文本。",
+            contract,
+            linking
+            + "作为 QA，审阅实现，优先补齐缺失的标准，如无缺失再额外补充 1 个边界或窄屏场景。不可改变已有场景预期。每次从新页面、独立的空数据开始，必须自己创建前置记录，不能复用前一条用例的数据。width 只能为 390 或 1280，target 为 data-test，click 的 value 置空，断言使用可见文本。",
             request,
         )
 

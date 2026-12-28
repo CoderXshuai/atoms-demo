@@ -166,6 +166,53 @@ def serve():
     raise ValueError(Path("api.log").read_text()[-1400:])
 
 
+def inspect_surface():
+    """Read actual API shapes and real business tables without leaking database data."""
+    import psycopg
+
+    spec = api("openapi.json")["data"]
+    endpoints = {}
+    for url, methods in spec.get("paths", {}).items():
+        if not url.startswith("/api/") or url == "/api/health":
+            continue
+        for verb, item in methods.items():
+            if verb not in ("get", "post", "put", "delete", "patch"):
+                continue
+            body = (
+                item.get("requestBody", {})
+                .get("content", {})
+                .get("application/json", {})
+                .get("schema", {})
+            )
+            endpoints[verb.upper() + " " + url[5:]] = {
+                "body": body,
+                "parameters": [p.get("name") for p in item.get("parameters", [])],
+                "responses": {
+                    k: v.get("content", {}).get("application/json", {}).get("schema", {})
+                    for k, v in item.get("responses", {}).items()
+                    if k.startswith("2")
+                },
+            }
+    shapes = {
+        k: v
+        for k, v in spec.get("components", {}).get("schemas", {}).items()
+        if k not in ("HTTPValidationError", "ValidationError")
+    }
+    tables = {}
+    with psycopg.connect() as db:
+        db.read_only = True
+        for name, col, kind in db.execute(
+            "select table_name,column_name,data_type from information_schema.columns "
+            "where table_schema='public' and table_name!='alembic_version' order by table_name,ordinal_position"
+        ):
+            tables.setdefault(name, {})[col] = kind
+    return {
+        "routes": endpoints,
+        "models": json.dumps(shapes, ensure_ascii=False)[:5400],
+        "tables": tables,
+    }
+
+
 def run(data):
     action = data["action"]
     project(data["files"])
@@ -265,6 +312,7 @@ def run(data):
             raise ValueError("Bundle too large")
         service = serve()
         try:
+            surface = inspect_surface()
             payload = {
                 "dist": output,
                 "html": output["index.html"],
@@ -281,7 +329,7 @@ def run(data):
         finally:
             service.terminate()
             service.wait(5)
-        return {"dist": output, "tests": tests.decode()[-250:]}
+        return {"dist": output, "surface": surface, "tests": tests.decode()[-250:]}
     proc = serve()
     try:
         if action == "invoke":

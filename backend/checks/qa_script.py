@@ -156,12 +156,14 @@ def path_allowed(path, method, routes):
 
 
 class Runner:
-    def __init__(self, case, api, query):
+    def __init__(self, case, api, query, batch_query=None):
         self.tree = validate(case["source"])
         self.routes = case["routes"]
         self.tables = case["tables"]
         self.api = api
         self.query = query
+        self.batch_query = batch_query
+        self.counts = {}
         self.values = {}
         self.secrets = {}
         self.sessions = {}
@@ -172,6 +174,48 @@ class Runner:
         self.events = []
         self.requests = self.reads = self.checks = self.steps = self.line = 0
         self.deadline = time.monotonic() + 32
+
+    def count_args(self, args):
+        table = args[0] if args else None
+        where = args[1] if len(args) == 2 else {}
+        if (
+            len(args) not in (1, 2)
+            or table not in self.tables
+            or not isinstance(where, dict)
+            or not set(where) <= set(self.tables[table])
+            or any(isinstance(v, (dict, list)) for v in where.values())
+        ):
+            raise ValueError("未授权的数据观察")
+        return table, where
+
+    def charge_query(self):
+        self.reads += 1
+        if self.reads > 24:
+            raise ValueError("数据观察次数超限")
+
+    def prepare_counts(self, statements):
+        # Only adjacent, independent assertions share a read-only SQL snapshot.
+        # Never hoist a read across a write, branch or assignment.
+        calls = []
+        for stmt in statements:
+            if not isinstance(stmt, ast.Assert) or not isinstance(stmt.test, ast.Compare):
+                break
+            call = stmt.test.left
+            if (
+                not isinstance(call, ast.Call)
+                or call.func.id != "count"
+                or len(stmt.test.comparators) != 1
+                or not isinstance(stmt.test.comparators[0], ast.Constant)
+                or any(isinstance(n, ast.Call) for arg in call.args for n in ast.walk(arg))
+            ):
+                break
+            calls.append(call)
+        if len(calls) > 1:
+            group = [self.count_args([self.expr(arg) for arg in call.args]) for call in calls]
+            self.charge_query()
+            results = self.batch_query(group)
+            for call, (table, _), result in zip(calls, group, results, strict=True):
+                self.counts[call] = (table, result)
 
     def invoke(self, name, args):
         if name in PRIMITIVES:
@@ -188,19 +232,8 @@ class Runner:
             self.secrets[actor] = token
             return None
         if name == "count":
-            table = args[0]
-            where = args[1] if len(args) == 2 else {}
-            if (
-                len(args) not in (1, 2)
-                or table not in self.tables
-                or not isinstance(where, dict)
-                or not set(where) <= set(self.tables[table])
-                or any(isinstance(v, (dict, list)) for v in where.values())
-            ):
-                raise ValueError("未授权的数据观察")
-            self.reads += 1
-            if self.reads > 24:
-                raise ValueError("数据观察次数超限")
+            table, where = self.count_args(args)
+            self.charge_query()
             result = self.query(table, where)
             self.business = True
             self.events.append(f"count({table}) = {result}")
@@ -267,6 +300,11 @@ class Runner:
                 self.business = True
             return obj[key]
         if isinstance(n, ast.Call):
+            if n in self.counts:
+                table, result = self.counts.pop(n)
+                self.observed = self.business = True
+                self.events.append(f"count({table}) = {result}")
+                return result
             result = self.invoke(n.func.id, [E(x) for x in n.args])
             if n.func.id in REQUESTS | {"count"}:
                 self.observed = True
@@ -321,7 +359,7 @@ class Runner:
             self.tainted.discard(name)
 
     def block(self, body):
-        for node in body:
+        for index, node in enumerate(body):
             self.tick()
             self.line = node.lineno
             self.observed = False
@@ -343,6 +381,8 @@ class Runner:
                     self.put(node.target.id, v, linked)
                     self.block(node.body)
             elif isinstance(node, ast.Assert):
+                if self.batch_query and not self.counts:
+                    self.prepare_counts(body[index : index + 4])
                 self.comparing = True
                 if not self.expr(node.test):
                     raise AssertionError("断言不成立")

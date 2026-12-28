@@ -188,6 +188,18 @@ def bind_browser_checks(cases, surface):
     return result
 
 
+def validate_body_refs(value, step):
+    """Only exact, backward references to public response fields are substituted."""
+    if isinstance(value, (list, dict)):
+        for item in value.values() if isinstance(value, dict) else value:
+            validate_body_refs(item, step)
+    elif isinstance(value, str) and (ref := re.fullmatch(r"\$(\d+)\.(\w+)", value)):
+        if not 0 < int(ref[1]) < step or re.search(
+            r"token|password|secret|authorization|cookie|api_?key", ref[2], re.I
+        ):
+            raise ValueError("请求体只能引用前面步骤的非敏感资源标识。")
+
+
 def compile_cases(suite, surface, rules, require_parallel=False):
     """Constrain all calls to the current API and observed database schema."""
     result = []
@@ -231,6 +243,8 @@ def compile_cases(suite, surface, rules, require_parallel=False):
                 if not token or not 0 < int(token[1]) < index:
                     raise ValueError("身份仅可引用先前步骤返回的 token 字段。")
             other = parse_json(op.concurrent_body_json, None)
+            validate_body_refs(body, index)
+            validate_body_refs(other, index)
             if other is not None and (not isinstance(other, (dict, list)) or op.method == "GET"):
                 raise ValueError("并发写入参数不合法")
             if (other is not None or op.concurrent_bearer_from) and len(op.statuses) != 2:
@@ -369,16 +383,18 @@ def design(roles, goal, plan, rules, surface, direction, existing, prior=(), use
         "项目规则": rules,
         "实际业务接口和字段": surface,
         "稳定版仍生效的接口约定": prior_contract(prior),
+        "规划时约定的默认行为": plan.get("work", {}).get("defaults", []),
         "需要验证互斥写入": direction.get("needs_exclusive_write", False),
         "已有页面场景": [(c["title"], c.get("rules", [])) for c in existing],
         "尚无用例的标准": missing_rules(existing, plan["acceptance"]),
     }
     prompt = (
         "你是独立 QA。依据用户业务要求设计 2-4 个真实且短小的接口场景，含正常、边界、拒绝路径。"
-        "相同前置和输入下沿用稳定版约定，尤其是边界和拒绝路径的状态码。"
+        "对相同前置和输入沿用稳定版约定。新增接口按计划的默认行为核对状态和副作用，区分幂等成功与拒绝重复操作。"
         "预期必须独立推导。每个场景独立从迁移后空库开始，同一场景内先创建所需数据。"
         "优先覆盖尚无用例的接口和数据标准。rules 仅填请求和断言实际验证的验收标准编号。接口仅限所列 method 和 path，不含 /api 前缀，动态路径可用 $1.id 引用第一步返回对象的 id。"
-        "body_json 是 JSON 对象字符串，GET 填空字符串。statuses 是预期 HTTP 状态码数组，普通请求只放一个数字。"
+        "body_json 是 JSON 对象字符串，GET 填空字符串。请求体中的资源 ID 可用完整字符串 $1.id，执行时保留前序响应中的整数或字符串类型。"
+        "禁止把凭据写入请求体引用。statuses 是预期 HTTP 状态码数组，普通请求只放一个数字。"
         "若使用 Cookie 登录，注册、登录及各次调用通过 actor 指定同一模拟浏览器，如 admin、buyer，系统自动保存 Cookie；不同身份指定不同 actor。无需 Cookie 时填空串。并发第二笔的 concurrent_actor 默认同第一笔。"
         "每组最多10步。bearer_from 填空字符串表示匿名，登录后用 $1.token 或 $2.access_token 引用同一场景前面步骤的真实身份令牌。禁止在预期里写令牌。"
         "互斥写入时，填写两个状态码表示两个连接同时发送，必须一成功一冲突并验证目标表恰好一条。若接口幂等，第二笔需独立的请求编号。"
@@ -440,6 +456,7 @@ def scripts(roles, goal, plan, surface, files, existing, prior=()):
         "实际接口": surface,
         "已有接口场景": [c["title"] for c in existing],
         "稳定版仍生效的接口约定": prior_contract(prior),
+        "规划时约定的默认行为": plan.get("work", {}).get("defaults", []),
         "响应格式参考": files["backend/app/api.py"][:3800],
     }
     prompt = (
@@ -453,7 +470,7 @@ def scripts(roles, goal, plan, surface, files, existing, prior=()):
         "数据库 count('实际表名',{'列名':值}) 返回匹配记录数，count('表名') 为整表。首次写入前可保存计数作差。"
         "若应用采用 Cookie 登录，post('auth/register',body,'a') 后 get('products',None,'a') 自动复用该模拟会话，其他账号用不同名字，最多6个。不要自行从正文提取 Cookie。"
         "响应返回 token 时多身份使用 identify('a',r['data']['token']) 仅保存临时令牌，然后 get('path',None,'a') 或 post('path',body,'a')。"
-        "最多24次请求，每个循环上限32次，必须 assert 真实返回的业务字段或数据变化，不能只断言 HTTP 状态。"
+        "每个脚本最多24次请求、24轮数据库查询，循环中的调用按实际次数计入。每个循环上限32次，必须 assert 真实返回的业务字段或数据变化，不能只断言 HTTP 状态。"
         "不要依赖没有约定的错误文案、记录编号或未保证的顺序。"
     )
     for _ in range(2):

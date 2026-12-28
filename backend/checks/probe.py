@@ -102,11 +102,26 @@ def scenario(case, api):
     responses = []
     sessions = {}
 
-    def resolve(match):
-        value = responses[int(match.group(1)) - 1][match.group(2)]
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", str(value)):
+    def resource(match):
+        index, field = int(match[1]), match[2]
+        if not 0 < index <= len(responses) or re.search(
+            r"token|password|secret|authorization|cookie|api_?key", field, re.I
+        ):
             raise ValueError("Invalid resource reference")
-        return str(value)
+        value = responses[index - 1][field]
+        if type(value) not in (str, int) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", str(value)):
+            raise ValueError("Invalid resource reference")
+        return value
+
+    def payload(obj):
+        if isinstance(obj, dict):
+            return {k: payload(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [payload(v) for v in obj]
+        if isinstance(obj, str) and (ref := re.fullmatch(r"\$(\d+)\.(\w+)", obj)):
+            # Preserve JSON type. A numeric foreign key cannot be sent as a string.
+            return resource(ref)
+        return obj
 
     def identity(ref):
         if not ref:
@@ -124,7 +139,7 @@ def scenario(case, api):
         return obj
 
     for req in case["requests"]:
-        path = re.sub(r"\$(\d+)\.(\w+)", resolve, req["path"])
+        path = re.sub(r"\$(\d+)\.(\w+)", lambda m: str(resource(m)), req["path"])
 
         def send(index=0, path=path, req=req):
             body = req["body"]
@@ -133,6 +148,7 @@ def scenario(case, api):
                 ref = req.get("concurrent_bearer_from") or ref
                 if req.get("concurrent_body") is not None:
                     body = req["concurrent_body"]
+            body = payload(body)
             token = identity(ref)
             if getattr(api, "session_aware", False):
                 actor = req.get("actor") or "default"
@@ -241,18 +257,28 @@ def initial_state(command):
     return restore
 
 
-def row_count(table, where):
+def read_counts(filters):
     from psycopg import sql
 
-    with psycopg.connect() as db:
-        db.read_only = True
-        db.execute("SET LOCAL statement_timeout = '2s'")
+    if not 1 <= len(filters) <= 4:
+        raise ValueError("Invalid observation batch")
+    statements, params = [], []
+    for table, where in filters:
         stmt = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
         if where:
             stmt += sql.SQL(" WHERE ") + sql.SQL(" AND ").join(
                 sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(k)) for k in where
             )
-        return db.execute(stmt, list(where.values())).fetchone()[0]
+            params.extend(where.values())
+        statements.append(sql.SQL("({})").format(stmt))
+    with psycopg.connect() as db:
+        db.read_only = True
+        db.execute("SET LOCAL statement_timeout = '2s'")
+        return db.execute(sql.SQL("SELECT ") + sql.SQL(", ").join(statements), params).fetchone()
+
+
+def row_count(table, where):
+    return read_counts([(table, where)])[0]
 
 
 def run(data, api, command):
@@ -272,7 +298,7 @@ def run(data, api, command):
             from qa_script import Runner
 
             try:
-                runner = Runner(c, api, row_count)
+                runner = Runner(c, api, row_count, read_counts)
                 actual, category = runner.run()
                 events = runner.events
             except Exception as exc:

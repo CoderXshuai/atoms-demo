@@ -291,6 +291,7 @@ class Agents:
             plan = self.ask(
                 ProjectPlan,
                 "作为 Leader 制定可联调的中文实施计划。金额、权限等关键歧义才澄清，其余采用可逆默认值并写入 defaults。"
+                "涉及重复提交、幂等或并发写入时，在 defaults 明确重复请求的状态码和数据副作用，遵守用户及稳定版约定。"
                 "requirements 与 acceptance 一一同序，sources 填关联的原文条目编号，每个编号至少出现一次，可合并上下文。"
                 "验收标准写出操作与能区分对错的结果，逐字保留数值、单位、上下界、否定条件和指定文案。禁止以参考模块替代要求。"
                 "proof 选关键证据：静态显示 visible、操作 action、数值计算 calculation、持久化 persistence、拒绝 rejection、并发互斥 concurrency、接口字段 api、清除旧结果 disappearance。"

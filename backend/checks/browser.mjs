@@ -94,6 +94,12 @@ try {
     const runtimeErrors = []
     const steps = [...(c.steps || [])]
     const observations = []
+    const inFlight = new Set()
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname.startsWith('/api/')) inFlight.add(req)
+    })
+    page.on('requestfinished', (req) => inFlight.delete(req))
+    page.on('requestfailed', (req) => inFlight.delete(req))
     let pending = null
     let inspectButton = false
     let matchingRequests = 0
@@ -247,6 +253,17 @@ try {
         } else if (s.action === 'click') {
           inspectButton = i === steps.length - 1 && c.target === s.target && !!c.contains
           await el.click()
+          // A successful submit may reset the form after the response. Let that
+          // render finish before typing the next record. Keep rapid clicks intact.
+          if (['fill', 'select'].includes(steps[i + 1]?.action)) {
+            const until = Date.now() + 4000
+            do {
+              await page.evaluate(
+                () =>
+                  new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+              )
+            } while (inFlight.size && Date.now() < until)
+          }
         } else if (s.action === 'fill') await el.fill(s.value)
         else if (s.action === 'select') {
           await el.waitFor({ state: 'visible' })

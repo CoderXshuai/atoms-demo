@@ -114,3 +114,23 @@ def test_qa_rejects_impossible_script_observations_before_freezing():
         compile_check("r = post('hidden', {})\nassert r['data'] == []")
     good = "r = get('items')\nassert len(r['data']) == count('items')"
     assert compile_check(good)[0]["source"] == good
+
+
+def test_dom_preflight_lists_imported_packages_once_without_subpaths():
+    from app.coding import missing_dom_dependency
+
+    name = "frontend/src/Panel.spec.tsx"
+    files = {
+        name: """// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import {render} from '@testing-library/react'
+import userEvent from "@testing-library/user-event"
+// import '@testing-library/ignored'
+import './Panel'
+"""
+    }
+    files["frontend/package.json"] = '{"devDependencies":{"@testing-library/react":"16.0.0"}}'
+    assert missing_dom_dependency(files) == (
+        name,
+        ["@testing-library/jest-dom", "@testing-library/user-event", "jsdom"],
+    )

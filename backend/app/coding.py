@@ -17,6 +17,7 @@ TEST_ENVIRONMENT = (
     "含 Hook 的组件禁止当作普通函数调用。静态结构测试使用 react-dom/server 的 renderToStaticMarkup。"
     "交互测试需要 DOM 时先检查前端依赖，缺少 jsdom 就用 npm 工具添加，"
     "并在相应测试文件首行写 // @vitest-environment jsdom。"
+    "工程自检优先覆盖接口和纯逻辑，浏览器端到端交给 QA。使用 jest-dom 断言需要安装 @testing-library/jest-dom 并导入 @testing-library/jest-dom/vitest。"
     "引入测试库须先用 npm 补齐所有直接依赖。用 Testing Library 时显式 afterEach(cleanup)，避免用例间残留 DOM。"
     "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
     "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
@@ -254,8 +255,17 @@ def missing_dom_dependency(files):
                 r"(?m)^[ \t]*(?://|/\*\*?|\*)[ \t]*@vitest-environment[ \t]+(jsdom|happy-dom)(?=\s|$)",
                 text,
             )
-            if directive and directive[1] not in installed:
-                return name, directive[1]
+            # npm installs a package, not its subpath (e.g. jest-dom/vitest).
+            required = set(
+                re.findall(
+                    r"""(?m)^[ \t]*import[ \t]+(?:[^'";\n]+[ \t]+from[ \t]+)?['"](@testing-library/[a-z0-9-]+)(?:/[^'"\n]*)?['"]""",
+                    text,
+                )
+            )
+            if directive:
+                required.add(directive[1])
+            if missing := required - installed:
+                return name, sorted(missing)
     return None
 
 
@@ -373,8 +383,8 @@ def edit(roles, request, files, old, previous, check):
                 and tool.tool in ("finish", "check", "command")
                 and (missing := missing_dom_dependency(files))
             ):
-                name, package = missing
-                reason = f"{name} 指定的 {package} 未安装。请先调用 npm 工具，path 填 {package}，保留测试和断言。"
+                name, packages = missing
+                reason = f"{name} 缺少依赖 {', '.join(packages)}。同一批对每个缺失的包调用一次 npm 工具，path 填包名，保留测试和断言。"
                 observations.append(dict(tool=tool.tool, path=name, error=reason))
                 failed = True
             if tool.tool == "finish":

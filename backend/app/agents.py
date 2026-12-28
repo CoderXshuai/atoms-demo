@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import threading
 from typing import Literal
 
@@ -28,9 +29,57 @@ class Revision(Plan):
     replaced_expectations: list[int] = Field(max_length=10)
 
 
+class Requirement(BaseModel):
+    sources: list[int] = Field(min_length=1, max_length=32)
+    proof: Literal[
+        "visible",
+        "action",
+        "calculation",
+        "persistence",
+        "rejection",
+        "concurrency",
+        "api",
+        "disappearance",
+    ]
+
+
 class ProjectPlan(Plan):
+    requirements: list[Requirement] = Field(max_length=8)
     work: WorkPlan
     replaced_expectations: list[int] = Field(max_length=16)
+
+
+def clauses(text):
+    parts = [
+        s.strip()
+        for s in re.split(r"[，。；！？;\n]|,\s+|(?<=[!?])\s+|(?<=[^\d]\.)\s+", text)
+        if s.strip()
+    ]
+    # Bound the index, never truncate the incoming prompt.
+    return parts[:31] + ([" ".join(parts[31:])] if len(parts) > 31 else [])
+
+
+def link_requirements(plan, parts):
+    rules = plan["acceptance"]
+    links = plan["requirements"]
+    if len(links) != len(rules):
+        raise ValueError("每条验收标准必须按顺序提供一项原文关联。")
+    linked = {i: [] for i in range(1, len(parts) + 1)}
+    for rule, link in zip(rules, links, strict=True):
+        for i in set(link["sources"]):
+            if i not in linked:
+                raise ValueError(f"原文编号 {i} 不存在。")
+            linked[i].append(rule)
+    for i, related in linked.items():
+        if not related:
+            raise ValueError(f"遗漏原文第 {i} 项。")
+        # Compare numeric tokens, ignoring list markers and identifier prefixes.
+        source = re.sub(r"^\s*\d{1,2}(?:[、)）]|\.(?!\d))\s*", "", parts[i - 1])
+        pattern = r"(?<![a-zA-Z_#\d])-?\d+(?:\.\d+)?"
+        missing = set(re.findall(pattern, source)) - set(re.findall(pattern, " ".join(related)))
+        if missing:
+            raise ValueError(f"原文第 {i} 项的数值 {sorted(missing)} 未保留到对应标准。")
+    plan["sources"] = parts
 
 
 class RecordSpec(BaseModel):
@@ -52,7 +101,7 @@ class Code(BaseModel):
 
 
 class Action(BaseModel):
-    action: Literal["click", "fill", "reload", "select", "wait"]
+    action: Literal["click", "fill", "reload", "select", "wait", "gone"]
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     value: str = Field(max_length=150)
 
@@ -102,6 +151,10 @@ def browser_contract(request):
     if "对应标准" in request:
         return LinkedSuite, (
             "rules 仅填该用例动作和断言能实际验证的标准序号，从1开始。请覆盖全部可在页面操作验证的标准。"
+            "静态标题不能证明交互或计算正确。对 action、calculation、rejection 要实际操作后核对结果。"
+            "要证明旧内容消失，先 wait 确认目标显示旧值，再进行实际操作，最后用 gone 检查同一 target 和完全相同的非空 value 已消失。"
+            "用例最终 target/expected 仍应断言当前可见的新状态或错误提示。仅看到新提示不能证明旧值消失。"
+            "persistence 要在本例写入并确认完成后 reload 再读，api 和 concurrency 留给接口检查。"
             "不同页面状态分别建立用例。列表标识应在包含行的容器上，不能假设多个行的文本可以合并。"
             "expected 只能是实际渲染的连续文本，不要写自然语言描述。需要断言整张表格时 target 选唯一表格或容器，expected 写 TABLE: 后跟严格 JSON 字符串二维数组，按顺序列出 tbody 每行每个可见单元格，禁止假设未约定的列。"
             "正常场景 fault 必须为 null。仅在补测阶段拿到接口时可在 fault 中指定一个真实接口模拟单次 HTTP 503，"
@@ -132,7 +185,7 @@ class Agents:
         from openai import BadRequestError, pydantic_function_tool
 
         coding = contract.__name__ == "Batch"
-        limit = 15500 if contract == Code or coding else 3600
+        limit = 15500 if contract == Code or coding else 5200 if contract == ProjectPlan else 3600
         mode = os.getenv("ATOMS_TOOL_MODE", "auto")
         native = coding and mode != "structured" and not self.usage.get("structuredFallback")
         for _ in range(2):
@@ -215,11 +268,16 @@ class Agents:
         )
 
     def architect(self, request):
-        payload = dict(request)
+        parts = clauses(request["用户"])
+        payload = {**request, "原文条目": list(enumerate(parts, 1))}
         for _ in range(2):
             plan = self.ask(
                 ProjectPlan,
                 "作为 Leader 制定可联调的中文实施计划。金额、权限等关键歧义才澄清，其余采用可逆默认值并写入 defaults。"
+                "requirements 与 acceptance 一一同序，sources 填关联的原文条目编号，每个编号至少出现一次，可合并上下文。"
+                "验收标准写出操作与能区分对错的结果，逐字保留数值、单位、上下界、否定条件和指定文案。禁止以参考模块替代要求。"
+                "proof 选关键证据：静态显示 visible、操作 action、数值计算 calculation、持久化 persistence、拒绝 rejection、并发互斥 concurrency、接口字段 api、清除旧结果 disappearance。"
+                "多个不同结果分开写。用户的明确要求优先于历史和默认值。澄清时 requirements 可为空。"
                 "controls 统一规定 data-test 英文名、输入值和可见文案，列表容器标记必须包含各行。验收必须可执行。"
                 "work.stages 按依赖排序，序号从1开始，第一项 depends_on 为空，后续至少引用一个较早阶段。"
                 "每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
@@ -232,11 +290,12 @@ class Agents:
             if plan.get("clarification"):
                 return plan
             try:
+                link_requirements(plan, parts)
                 plan["work"]["stages"] = validate_plan(plan)
                 return plan
             except ValueError as exc:
                 payload["上次计划错误"] = str(exc)
-        raise ValueError("阶段计划未通过依赖和覆盖核验")
+        raise ValueError("计划未覆盖需求。" + payload["上次计划错误"])
 
     def design(self, request):
         contract, linking = browser_contract(request)

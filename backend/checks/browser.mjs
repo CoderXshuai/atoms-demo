@@ -157,6 +157,18 @@ try {
         continue
       }
       const find = (t) => page.locator('[data-test="' + (data.bindings?.[t] || t) + '"]')
+      const seen = new Set()
+      const removed = []
+      const visibleValues = (el) =>
+        el.evaluateAll((nodes) =>
+          nodes
+            .filter((n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+            .map((n) =>
+              n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
+            ),
+        )
+      const stillVisible = async (s) =>
+        (await visibleValues(find(s.target))).some((v) => compare({ contains: true, expected: s.value }, v))
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i]
         const el = find(s.target)
@@ -235,13 +247,7 @@ try {
         } else if (s.action === 'wait') {
           let matched = false
           for (let j = 0; j < 36 && !matched; j++) {
-            const visible = await el.evaluateAll((nodes) =>
-              nodes
-                .filter((n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-                .map((n) =>
-                  n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
-                ),
-            )
+            const visible = await visibleValues(el)
             matched = visible.some(
               (text) => !s.value || compare({ contains: true, expected: s.value }, text),
             )
@@ -249,6 +255,13 @@ try {
           }
           if (!matched)
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
+          seen.add(JSON.stringify([s.target, s.value]))
+        } else if (s.action === 'gone') {
+          if (!s.value.trim() || !seen.has(JSON.stringify([s.target, s.value]))) {
+            category = 'evidence'
+            throw Error('Missing earlier observation for ' + s.target)
+          }
+          removed.push(s)
         } else throw Error('Unsupported action')
       }
       if (c.contains && !c.property) c.tableSpec = tableSpec(c.expected)
@@ -309,6 +322,11 @@ try {
               )
         if (compare(c, actual)) break
         await page.waitForTimeout(100)
+      }
+      // Recheck at the final visible state, so a transient empty render cannot prove removal.
+      for (const step of removed) {
+        if (await stillVisible(step)) throw Error(step.target + ' 仍显示旧值 ' + step.value)
+        observations.push(step.target + ' · 已先确认显示，操作后不再显示 ' + step.value)
       }
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2))
         throw Error('Horizontal overflow')

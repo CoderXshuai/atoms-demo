@@ -220,32 +220,62 @@ def perform(flow, parent):
                     "已有场景": [t["title"] for t in state.get("_design", [])],
                 }
             )
-        if not custom_creation():
+        linked = state["plan"].get("requirements")
+        if not linked and not custom_creation():
             return coding.independent(roles, req, commerce, after)
         criteria = state["plan"]["acceptance"]
         prior = state.get("_design", []) + state.get("_backend_checks", []) if after else []
         req["对应标准"] = list(enumerate(criteria, 1))
         req["尚无用例的标准"] = acceptance.missing_rules(prior, criteria)
+        if linked:
+            req["尚无用例的标准"] = [
+                i for i, ids in enumerate(acceptance.coverage(prior, state["plan"]), 1) if not ids
+            ]
+        extra = []
         for _ in range(2):
             try:
                 new = coding.independent(roles, req, False, after)
                 new = acceptance.bind_browser_checks(new, surface if after else {})
-                missing = acceptance.missing_rules(prior + new, criteria)
+                missing = acceptance.missing_rules(prior + extra + new, criteria)
+                extra.extend(new)
+                if linked:
+                    missing = [
+                        i
+                        for i, ids in enumerate(
+                            acceptance.coverage(prior + extra, state["plan"]), 1
+                        )
+                        if not ids
+                    ]
                 if not after or not missing:
-                    return new
-                req["上次定义的问题"] = f"仍未覆盖标准 {missing}，请重新提交完整补测场景。"
+                    return extra
+                req["尚无用例的标准"] = missing
+                req["上次定义的问题"] = (
+                    f"仍未覆盖标准 {missing}，请只补充缺少的场景，不能改变原用例和预期。"
+                )
             except ValueError as exc:
                 req["上次定义的问题"] = str(exc)[:240]
-        return []
+        return extra
 
     def request():
+        plan = state["plan"]
+        stage = stages.current(state, flow.repairs)
+        focus = [
+            dict(
+                rule=i,
+                original=[plan["sources"][n - 1] for n in link["sources"]],
+                expected=plan["acceptance"][i - 1],
+            )
+            for i, link in enumerate(plan.get("requirements", []), 1)
+            if not stage or stage["last"] or i in stage["rules"]
+        ]
         return {
+            "本阶段需求核对": focus,
             **ctx,
             "计划": state["plan"],
             "模块": files["project.json"],
             "当前失败证据": state.get("_failures", []),
             "实施建议": state.get("_direction"),
-            "当前阶段": stages.current(state, flow.repairs),
+            "当前阶段": stage,
             "已完成阶段": [
                 {k: s.get(k) for k in ("id", "goal", "files", "interfaceChanges", "tables")}
                 for s in state.get("stages", [])
@@ -376,13 +406,21 @@ def perform(flow, parent):
                 )
                 if coding.from_scratch(job["text"]) and not parent:
                     ctx["约定"] = "从基础工程独立开发所有业务代码，定义可复测的控件与业务约定。"
-                elif "console" in ctx["已安装模块"] or re.search(
-                    "商品.{0,5}订单|库存.{0,12}下单", job["text"]
-                ):
+                elif "console" in ctx["已安装模块"]:
                     ctx["约定"] += (
                         "已有商品订单参考包含注册、角色、商品、库存、订单和销售。约定用 gate,name,password,enter,switch,logout,new,title,sku,price,initial,save,stock-0,plus-0,checkout,cancel-0,total 等现有控件。"
                     )
-                plan = roles.architect(ctx)
+                try:
+                    plan = roles.architect(ctx)
+                except ValueError as exc:
+                    message = (
+                        str(exc)
+                        if str(exc).startswith("计划未覆盖需求")
+                        else "未生成可执行的计划，请重试。"
+                    )
+                    return update(
+                        "Leader", "incomplete_plan", message, "blocked", details={"error": message}
+                    )
                 if plan.get("clarification"):
                     return update(
                         "Leader",
@@ -492,18 +530,6 @@ def perform(flow, parent):
                     ready, msg, observations = True, "已按 TSX 语法树写回选中节点。", []
                 elif sample and not attempt:
                     ready, msg, observations = True, "完成商品、库存与订单模块装配。", []
-                elif (
-                    not parent
-                    and not attempt
-                    and not step
-                    and state["_direction"]["strategy"] == "console"
-                    and not state["_direction"]["extra_changes"]
-                ):
-                    ready, msg, observations = (
-                        True,
-                        "已复用库存、订单、权限和销售模块，写入项目名称与品牌主题。",
-                        [],
-                    )
                 elif roles:
                     ready, msg, observations = coding.edit(
                         roles, request(), files, original, observations, build
@@ -680,14 +706,15 @@ def perform(flow, parent):
             sealed = dict(
                 artifact=key, commit=commit, manifest=signature(files), schema={"studio": True}
             )
+            backend_required = state["_direction"]["strategy"] == "custom" or any(
+                item["proof"] in ("api", "concurrency")
+                for item in state["plan"].get("requirements", [])
+            )
             inspect_api = bool(
                 roles
                 and not state.get("suite")
                 and surface.get("routes")
-                and (
-                    state["_direction"]["strategy"] == "custom"
-                    or state["plan"].get("work", {}).get("needs_script")
-                )
+                and (backend_required or state["plan"].get("work", {}).get("needs_script"))
             )
             if update(
                 "ER",
@@ -708,11 +735,7 @@ def perform(flow, parent):
                     "_surface": surface,
                 },
                 checkpoint={**sealed, "payload": storage.pack(config.data_dir / key)},
-                next_phase=(
-                    "backend_design"
-                    if state["_direction"]["strategy"] == "custom"
-                    else "script_design"
-                )
+                next_phase=("backend_design" if backend_required else "script_design")
                 if inspect_api
                 else "review",
             ):
@@ -773,15 +796,20 @@ def perform(flow, parent):
         elif phase == "review":
             sealed = state["_sealed"]
             suite = state.get("suite")
+            links = state.get("coverage", [])
             if not suite:
                 extra = qa_design(True)
-                if custom_creation():
-                    initial = state.get("_design", [])
-                    api_cases = state.get("_backend_checks", [])
+                initial = state.get("_design", [])
+                api_cases = state.get("_backend_checks", [])
+                if custom_creation() or state["plan"].get("requirements"):
                     missing = acceptance.missing_rules(
                         initial + api_cases + extra, state["plan"]["acceptance"]
                     )
-                    if not initial or not extra or missing:
+                    if (
+                        not initial
+                        or not extra
+                        or (missing and not state["plan"].get("requirements"))
+                    ):
                         message = "QA 缺少独立页面场景或补测，暂停采纳。"
                         if missing:
                             message = f"验收标准 {missing} 尚无关联断言，暂停采纳。"
@@ -795,12 +823,22 @@ def perform(flow, parent):
                     prior = [
                         c for c in prior if (c.get("selector"), c.get("property")) not in props
                     ]
+                current = unique(initial + extra + api_cases)
+                links = acceptance.coverage(current, state["plan"])
+                gaps = [i for i, ids in enumerate(links, 1) if not ids]
+                if gaps:
+                    message = f"标准 {gaps} 缺少匹配的操作或结果断言，未采纳候选。"
+                    return update(
+                        "QA",
+                        "missing_checks",
+                        message,
+                        "blocked",
+                        details={"error": message, "missingEvidence": gaps},
+                    )
+                # Current indices must not bind to reused rule numbers from historical suites.
+                prior = prior + state.get("_proposed", [])
                 suite = unique(
-                    prior
-                    + state.get("_proposed", [])
-                    + state.get("_design", [])
-                    + extra
-                    + state.get("_backend_checks", [])
+                    (current + prior if links else prior + initial + extra + api_cases)
                     + contract(files)
                     + state.get("_visual", [])
                 )
@@ -822,7 +860,12 @@ def perform(flow, parent):
                 "freeze",
                 f"已绑定 Git 提交 {sealed['commit'][:8]} 和 {len(suite)} 项冻结检查。",
                 "testing",
-                details={"suite": suite, "bindings": bindings, "suiteId": signature(suite)},
+                details={
+                    "suite": suite,
+                    "bindings": bindings,
+                    "suiteId": signature(suite),
+                    "coverage": links,
+                },
                 candidate=sealed,
                 dispatch=f"freeze-{flow.repairs}",
                 next_phase="test",
@@ -890,6 +933,7 @@ def perform(flow, parent):
                 "executionId": execution_id(dispatch),
                 "dispatch": dispatch,
                 "testRevision": signature([cases, state.get("bindings", {})]),
+                "requirementRevision": signature([state["plan"], state.get("coverage", [])]),
                 "environment": result.get("environment", "isolated-test"),
                 "checks": checks,
                 "manifest": sealed["manifest"],

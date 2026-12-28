@@ -119,7 +119,9 @@ def choose_project(direction, text):
     ):
         use = "custom"
     elif use == "console" and not (
-        direction["domain"] == "product_orders" and direction["delivery"] == "persistent"
+        direction["domain"] == "product_orders"
+        and direction["delivery"] == "persistent"
+        and not direction["extra_changes"]
     ):
         use = "custom"
     return {**direction, "strategy": use}
@@ -137,7 +139,8 @@ def direct(roles, request):
         "其余全部为 other 和 custom。需要持久化绝不是选择 collection 的理由。"
         "record_fields 列真实存储字段，清单可映射为 title/done/notes，不得将其他字段塞入 notes。"
         "needs_exclusive_write 仅在业务要求并发争用时只能有一笔成功时为真。"
-        "modules 列业务模块，extra_changes 只写复用后仍缺失的业务能力，不写主题定制。"
+        "modules 列业务模块。extra_changes 列出复用后缺失的字段、规则、操作或定制交互，非空必须选 custom。"
+        "逐条核对原话，不按名称或单个关键词套模板。无匹配项时从空白工程开发，不可缩减需求。"
         "reason 用中文简述适配原因，title 为项目名，accent 为十六进制颜色。",
         request,
     )
@@ -300,6 +303,10 @@ def edit(roles, request, files, old, previous, check):
     result = roles.ask(
         Batch,
         "当前阶段有值时，只实施该阶段目标，依赖上一阶段工作副本。每一阶段都有独立编译测试，保持默认入口可运行。阶段任务完成就 finish，切勿提前包办后续阶段。最后一段完整联调，返修覆盖全部功能。优先使用当前源码，旧快照仅供参考。"
+        "完成前逐项检查本阶段原文和可观察结果。保留明确的名称、单位、精度、上下界、禁止行为和修改范围。"
+        "检查从实际用户入口到产生结果的完整路径，覆盖错误状态和恢复，不可用常量答案、占位控件或演示数据代替逻辑。"
+        "不要假定存在初始账号、用户未提供的密钥或环境变量。需要权限时由服务端校验。"
+        "返修时查清实际结果与预期的差异，修复共性逻辑，不按用例输入分支，保留已通过的行为。"
         "为 JSON 路由声明具体的 Pydantic 响应模型，保证 OpenAPI 字段完整。"
         "工程自检按 OpenAPI 自动生成只读 frontend/src/service.generated.ts 和 openapi.json，禁止自行写入。"
         "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"

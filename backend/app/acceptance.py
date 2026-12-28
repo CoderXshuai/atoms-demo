@@ -1,5 +1,6 @@
 """Custom projects start empty. QA binds business expectations to inspected services."""
 
+import ast
 import json
 import re
 from typing import Literal
@@ -84,11 +85,82 @@ def missing_rules(cases, criteria):
     return sorted(required - covered)
 
 
+def supports(case, proof):
+    """Check the observable operation, never the test name or the model's verdict."""
+    kind = case.get("kind", "browser")
+    if kind == "browser":
+        steps = [s["action"] for s in case.get("steps", [])]
+        changed = [i for i, a in enumerate(steps) if a in ("click", "fill", "select")]
+        if proof == "visible":
+            return bool(case.get("target") and case.get("expected"))
+        if not changed:
+            return False
+        if proof == "disappearance":
+            return "gone" in steps
+        if proof == "persistence":
+            return "reload" in steps[changed[0] + 1 :]
+        if proof == "calculation":
+            return bool(re.search(r"\d", case["expected"]))
+        return proof in ("action", "rejection")
+    if kind == "scenario":
+        assertions = json.loads(case["expected"])
+        writes = any(
+            s["method"] != "GET" and min(a["status"]) < 300
+            for s, a in zip(case["requests"], assertions, strict=False)
+        )
+        if proof == "concurrency":
+            return any(s["parallel"] for s in case["requests"]) and bool(case["queries"])
+        if proof == "rejection":
+            return any(400 <= c < 500 for a in assertions for c in a.get("status", []))
+        if proof == "persistence":
+            return writes and bool(case["queries"])
+        if proof == "calculation":
+            return any("field" in a and re.search(r"\d", str(a["value"])) for a in assertions)
+        return proof == "api" and any("field" in a for a in assertions)
+    if kind == "script":
+        # Scripts have already passed the restricted interpreter's assertion validation.
+        nodes = list(ast.walk(ast.parse(case["source"])))
+        calls = {
+            n.func.id for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        if proof == "persistence":
+            return bool(calls & {"post", "put", "patch", "delete"}) and bool(
+                calls & {"count", "get"}
+            )
+        if proof == "rejection":
+            return any(isinstance(n, ast.Constant) and n.value == "status" for n in nodes)
+        return proof in ("api", "calculation") and any(
+            isinstance(n, ast.Constant) and n.value == "data" for n in nodes
+        )
+    return False
+
+
+def coverage(cases, plan):
+    # Indices refer only to the current request. Previous runs reuse rule numbers.
+    return [
+        [
+            i
+            for i, c in enumerate(cases, 1)
+            if rule in c.get("rules", []) and supports(c, link["proof"])
+        ]
+        for rule, link in enumerate(plan.get("requirements", []), 1)
+    ]
+
+
 def bind_browser_checks(cases, surface):
     """Only allow an explicit, single 503 on a real business route in the QA browser."""
     result = []
     for c in cases:
         item = dict(c)
+        steps = item.get("steps", [])
+        for i, step in enumerate(steps):
+            if step["action"] == "gone":
+                if not step["value"].strip() or not any(
+                    s == {**step, "action": "wait"}
+                    and any(a["action"] in ("fill", "click", "select") for a in steps[j + 1 : i])
+                    for j, s in enumerate(steps[:i])
+                ):
+                    raise ValueError("gone 需要先 wait 确认同一目标和内容，再执行改变状态的操作。")
         fault = item.pop("fault", None)
         if fault:
             path = fault["path"].removeprefix("/api/").removeprefix("/")
@@ -235,6 +307,7 @@ def design(roles, goal, plan, rules, surface, direction, existing):
     payload = {
         "用户原话": goal,
         "验收标准（序号从1开始）": plan["acceptance"],
+        "标准所需证据": plan.get("requirements", []),
         "项目规则": rules,
         "实际业务接口和字段": surface,
         "需要验证互斥写入": direction.get("needs_exclusive_write", False),
@@ -300,6 +373,7 @@ def scripts(roles, goal, plan, surface, files, existing):
     payload = {
         "用户原话": goal,
         "验收标准": list(enumerate(plan["acceptance"], 1)),
+        "标准所需证据": plan.get("requirements", []),
         "规则": files["AGENTS.md"],
         "实际接口": surface,
         "已有接口场景": [c["title"] for c in existing],

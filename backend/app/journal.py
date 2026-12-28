@@ -249,6 +249,18 @@ class Journal:
                     checks = report["checks"]
                     suite = r.result.get("suite", [])
                     suite_id = r.result.get("suiteId")
+                    if r.result.get("plan", {}).get("requirements"):
+                        links = r.result.get("coverage", [])
+                        if (
+                            len(links) != len(r.result["plan"]["acceptance"])
+                            or report.get("requirementRevision")
+                            != signature([r.result["plan"], links])
+                            or any(
+                                not ids or any(i < 1 or i > len(checks) for i in ids)
+                                for ids in links
+                            )
+                        ):
+                            raise Stale()
                     if publication.get("schema", {}).get("studio") and suite_id:
                         check_task = db.get(Assignment, (r.id, report.get("dispatch", "")))
                         if (

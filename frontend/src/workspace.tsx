@@ -280,7 +280,10 @@ function observation(value: string) {
 function Reports({ job }: { job: Job }) {
   const count = useApp((s) => s.project?.usage)
   const restored = useApp((s) => s.project?.runs.find((r) => r.id === job.result.sourceEvidence))
-  const items = job.result.reports || restored?.result.reports || []
+  const proof = restored?.result ?? job.result
+  const items = proof.reports ?? []
+  const latest = items.at(-1)?.checks
+  const plan = proof.plan
   const usage = job.result.usage
   const duration = Math.max(0, Math.round((job.events.at(-1)?.created || job.created) - job.created))
   return (
@@ -317,6 +320,36 @@ function Reports({ job }: { job: Job }) {
               {name} · {x.model} · {x.calls} 次 · {x.seconds} 秒 · {x.input_tokens + x.output_tokens} tokens
             </p>
           ))}
+        </details>
+      )}
+      {!!plan?.requirements?.length && (
+        <details open={!!proof.missingEvidence?.length}>
+          <summary>逐条核对需求 · {plan.requirements.length} 项标准</summary>
+          {plan.requirements.map((link, i) => {
+            const ids = proof.coverage?.[i] ?? []
+            return (
+              <div key={i} className="evidence">
+                <b>
+                  {i + 1} · {link.sources.map((n) => plan.sources?.[n - 1]).join('，')}
+                </b>
+                <p>{plan.acceptance[i]}</p>
+                {proof.missingEvidence?.includes(i + 1) ? (
+                  <p>缺少符合要求的断言</p>
+                ) : !latest || !ids.length ? (
+                  <p>待实测</p>
+                ) : (
+                  ids.map((n) => {
+                    const check = latest[n - 1]
+                    return (
+                      <p key={n}>
+                        {!check ? '待实测' : check.passed ? '通过' : '未通过'} · {check?.title}
+                      </p>
+                    )
+                  })
+                )}
+              </div>
+            )
+          })}
         </details>
       )}
       {job.result.retryEvidence && (
@@ -437,7 +470,7 @@ function Reports({ job }: { job: Job }) {
               </p>
             )}
             {group.checks.map((c, i) => {
-              const test = job.result.suite?.[i]
+              const test = proof.suite?.[i]
               const backend = test?.kind === 'scenario'
               return (
                 <details key={i} open={!c.passed}>
@@ -478,9 +511,11 @@ function Reports({ job }: { job: Job }) {
                                 ? '点击 ' + s.target
                                 : (s.action === 'wait'
                                     ? '等待显示 '
-                                    : s.action === 'select'
-                                      ? '选择 '
-                                      : '输入 ') +
+                                    : s.action === 'gone'
+                                      ? '确认已消失 '
+                                      : s.action === 'select'
+                                        ? '选择 '
+                                        : '输入 ') +
                                   s.value +
                                   ' → ' +
                                   s.target,

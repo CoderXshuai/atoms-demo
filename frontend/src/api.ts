@@ -89,7 +89,11 @@ export type Run = {
     engineeringChecks?: Record<string, string>
     suiteId?: string
     ticketUsage?: { calls: number; input_tokens: number; output_tokens: number }
+    coverage?: number[][]
+    missingEvidence?: number[]
     plan?: {
+      sources?: string[]
+      requirements?: { sources: number[]; proof: string }[]
       goal: string
       tasks: string[]
       acceptance: string[]

@@ -1,0 +1,50 @@
+"""Platform regressions. No generated projects, model calls or test rewrites."""
+
+import pytest
+
+from app.acceptance import bind_browser_checks, coverage
+from app.agents import clauses, link_requirements
+from app.coding import choose_project
+
+
+def test_linking_cannot_drop_a_clause_or_change_a_decimal():
+    raw = clauses("1. 上限 4.25，2. 负值拒绝。")
+    plan = {"acceptance": ["上限 4.25"], "requirements": [{"sources": [1]}]}
+    with pytest.raises(ValueError, match="遗漏"):
+        link_requirements(plan, raw)
+    plan["requirements"][0]["sources"].append(2)
+    link_requirements(plan, raw)
+    plan["acceptance"][0] = "上限 4.2，负值拒绝"
+    with pytest.raises(ValueError, match="4.25"):
+        link_requirements(plan, raw)
+
+
+def test_static_labels_and_http_status_cannot_prove_a_calculation():
+    plan = {"requirements": [{"proof": "calculation"}]}
+    label = dict(title="计算", target="header", expected="100", rules=[1], steps=[])
+    status = dict(
+        kind="scenario", rules=[1], requests=[{"method": "GET"}], expected='[{"status":[200]}]'
+    )
+    assert coverage([label, status], plan) == [[]]
+    action = dict(label, steps=[{"action": "fill"}], target="total")
+    assert coverage([label, status, action], plan) == [[3]]
+
+
+def test_disappearance_requires_the_actual_prior_state_and_an_action():
+    old = dict(action="wait", target="result", value="old")
+    change = dict(action="fill", target="text", value="new")
+    gone = dict(old, action="gone")
+    for steps in ([gone], [old, gone], [old, change, dict(gone, target="typo")]):
+        with pytest.raises(ValueError, match="gone"):
+            bind_browser_checks([{"steps": steps}], {})
+    cases = [{"steps": [old, change, gone], "rules": [1]}]
+    assert coverage(
+        bind_browser_checks(cases, {}), {"requirements": [{"proof": "disappearance"}]}
+    ) == [[1]]
+
+
+def test_incomplete_reference_never_finishes_a_custom_request():
+    choice = dict(
+        strategy="console", domain="product_orders", delivery="persistent", extra_changes=["custom"]
+    )
+    assert choose_project(choice, "新增自定义流程")["strategy"] == "custom"

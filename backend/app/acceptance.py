@@ -235,3 +235,65 @@ def design(roles, goal, plan, rules, surface, direction, existing):
     raise ExecutionError(
         "QA 没有生成可执行的接口和数据断言，暂停采纳。" + payload["上次定义的校验问题"][:160]
     )
+
+
+class TestProgram(BaseModel):
+    title: str = Field(min_length=2, max_length=90)
+    rules: list[int] = Field(min_length=1, max_length=8)
+    source: str = Field(min_length=10, max_length=5000)
+
+
+class Programs(BaseModel):
+    scripts: list[TestProgram] = Field(min_length=1, max_length=3)
+
+
+def compile_programs(programs, surface, criteria):
+    from checks.qa_script import validate
+
+    cases = []
+    for p in programs.scripts:
+        validate(p.source)
+        cases.append(
+            dict(
+                kind="script",
+                title="Python · " + p.title,
+                source=p.source,
+                rules=p.rules,
+                routes=sorted(surface["routes"]),
+                tables={k: list(v) for k, v in surface["tables"].items()},
+                expected="通过",
+            )
+        )
+    missing_rules(cases, criteria)
+    return cases
+
+
+def scripts(roles, goal, plan, surface, files, existing):
+    payload = {
+        "用户原话": goal,
+        "验收标准": list(enumerate(plan["acceptance"], 1)),
+        "规则": files["AGENTS.md"],
+        "实际接口": surface,
+        "已有接口场景": [c["title"] for c in existing],
+        "响应格式参考": files["backend/app/api.py"][:3800],
+    }
+    prompt = (
+        "你是独立QA。请自己编写1至2个短小的受控Python脚本验证跨步骤业务不变量和异常副作用。"
+        "以用户要求独立推算期望，源码只用于定位字段。每个脚本单独从迁移后初始库运行，自己准备数据。rules 填对应标准序号。"
+        "source 填真正的顶层 Python 语句，不带 markdown，不导入、不定义函数、不使用属性、方法、关键字参数、切片、推导式、f-string、解包、try 或 while。"
+        "可用单变量赋值、字典、列表、if、for、assert、算术、下标、len/sum/min/max/abs/int/str/round/sorted/range。"
+        "只可通过 get('path') 或 post('path',dict_literal)、put、patch、delete 请求业务接口，去掉/api/。"
+        "响应格式为 {'status':HTTP状态码,'data':JSON响应体}，用 r['data']['id'] 访问，动态路径用 'items/'+str(item_id)。"
+        "数据库 count('实际表名',{'列名':值}) 返回匹配记录数，count('表名') 为整表。首次写入前可保存计数作差。"
+        "多身份时 identify('a',r['data']['token']) 仅保存临时令牌，然后 get('path',None,'a') 或 post('path',body,'a')。"
+        "最多24次请求，每个循环上限32次，必须 assert 真实返回的业务字段或数据变化，不能只断言 HTTP 状态。"
+        "不要依赖没有约定的错误文案、记录编号或未保证的顺序。"
+    )
+    for _ in range(2):
+        try:
+            return compile_programs(
+                roles.ask(Programs, prompt, payload), surface, plan["acceptance"]
+            )
+        except (ValueError, TypeError) as exc:
+            payload["定义错误"] = str(exc)[:220]
+    raise ExecutionError("QA 脚本未通过审核，停止采纳。" + payload["定义错误"])

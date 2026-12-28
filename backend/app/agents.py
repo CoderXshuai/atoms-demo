@@ -6,6 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from . import meter
+from .stages import WorkPlan, validate_plan
+
 
 class Intent(BaseModel):
     intent: Literal["create", "change", "bug", "question", "clarify", "unsupported"]
@@ -22,6 +25,11 @@ class Plan(BaseModel):
 
 class Revision(Plan):
     replaced_expectations: list[int] = Field(max_length=10)
+
+
+class ProjectPlan(Plan):
+    work: WorkPlan
+    replaced_expectations: list[int] = Field(max_length=16)
 
 
 class RecordSpec(BaseModel):
@@ -119,13 +127,8 @@ class Agents:
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
 
     def ask(self, contract, instructions, data):
-        with self.lock:
-            if self.usage["calls"] >= 28 or self.usage["output_tokens"] >= 78000:
-                raise ValueError("Model budget exceeded")
-            self.usage["calls"] += 1
-        model = self.config.openai_model
-        if contract == Intent and self.config.router_model:
-            model = self.config.router_model
+        limit = 15500 if contract == Code or contract.__name__ == "Batch" else 3600
+        model, limit, entry, started = meter.reserve(self, contract, limit)
         response = self.api.responses.parse(
             model=model,
             store=False,
@@ -135,12 +138,9 @@ class Agents:
             ),
             input=json.dumps(data, ensure_ascii=False),
             text_format=contract,
-            max_output_tokens=15500 if contract == Code or contract.__name__ == "Batch" else 3600,
+            max_output_tokens=limit,
         )
-        if response.usage:
-            with self.lock:
-                self.usage["input_tokens"] += response.usage.input_tokens
-                self.usage["output_tokens"] += response.usage.output_tokens
+        meter.finish(self, entry, started, response.usage)
         result = response.output_parsed
         if result is None:
             raise ValueError("No structured response")
@@ -161,6 +161,30 @@ class Agents:
             "replaced_expectations 只填写用户明确要求废止或修改的原验收用例序号，从 1 开始，新增功能默认空数组。只在业务歧义会改变结果时填写 clarification，否则为 null。",
             request,
         )
+
+    def architect(self, request):
+        payload = dict(request)
+        for _ in range(2):
+            plan = self.ask(
+                ProjectPlan,
+                "作为 Leader 制定可联调的中文实施计划。金额、权限等关键歧义才澄清，其余采用可逆默认值并写入 defaults。"
+                "controls 统一规定 data-test 英文名、输入值和可见文案，列表容器标记必须包含各行。验收必须可执行。"
+                "work.stages 按依赖排序，序号从1开始，第一项 depends_on 为空，后续至少引用一个较早阶段。"
+                "每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
+                "简单需求和完全匹配现有参考的项目仅1段。多实体、关联约束、权限或复杂流程按业务依赖分2至4段。"
+                "明确要求分阶段时必须分段。每段有实际代码改动，能够单独通过构建；最后一段交付完整页面联调。"
+                "scope 描述改动范围，needs_script 在有计算、状态流转、跨实体、权限或多步不变量时为真。"
+                "新增功能 replaced_expectations 必须为空，只有用户明确要求修改原业务预期时才填写相应旧用例序号。",
+                payload,
+            ).model_dump()
+            if plan.get("clarification"):
+                return plan
+            try:
+                plan["work"]["stages"] = validate_plan(plan)
+                return plan
+            except ValueError as exc:
+                payload["上次计划错误"] = str(exc)
+        raise ValueError("阶段计划未通过依赖和覆盖核验")
 
     def design(self, request):
         contract, linking = browser_contract(request)

@@ -124,6 +124,14 @@ class Instance(Base):
     updated: Mapped[float] = mapped_column(Float(53), default=time)
 
 
+class PreferenceRevision(Base):
+    __tablename__ = "preference_revisions"
+    owner: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    rules: Mapped[str] = mapped_column(Text)
+    created: Mapped[float] = mapped_column(Float(53), default=time)
+
+
 class Preferences(Base):
     __tablename__ = "preferences"
     owner: Mapped[str] = mapped_column(String(64), primary_key=True)

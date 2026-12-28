@@ -123,7 +123,8 @@ def serve():
     # A service request gets DML on its business tables only. Maintenance
     # privileges remain with the isolated migration and verification tools.
     with psycopg.connect() as db:
-        db.execute("CREATE ROLE app_service LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE")
+        if not db.execute("select 1 from pg_roles where rolname='app_service'").fetchone():
+            db.execute("CREATE ROLE app_service LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE")
         db.execute("GRANT USAGE ON SCHEMA public TO app_service")
         db.execute(
             "GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO app_service"
@@ -232,6 +233,8 @@ def run(data):
         selector = '[data-atom-file="{}"][data-atom-line="{}"][data-atom-col="{}"]'.format(
             file[9:], args["line"], args["col"]
         )
+        if args.get("ui_id") and re.fullmatch("ui-[a-f0-9]{16}", args["ui_id"]):
+            selector = '[data-atom-ui="' + args["ui_id"] + '"]'
         if args.get("replacement") is not None:
             prop, value = "", args["replacement"]
         elif args.get("font_size"):
@@ -293,6 +296,59 @@ def run(data):
     if action == "build":
         command(python, "-m", "compileall", "-q", "app", at=at)
         tests = command(python, "-m", "pytest", "-q", "-p", "no:cacheprovider", at=at)
+        generated = {}
+        gates = {}
+        if Path("frontend/eslint.config.mjs").is_file():
+            import contract
+
+            lint = lib / "bin" / "ruff"
+            if not lint.is_file():
+                raise ValueError("Ruff is missing from the locked installation")
+            command(
+                lint,
+                "check",
+                "--no-cache",
+                "--select",
+                "E9,F63,F7,F82",
+                "app",
+                "tests",
+                "migrations",
+                at=at,
+            )
+            service = serve()
+            try:
+                generated = contract.generate(api("openapi.json")["data"])
+            finally:
+                service.terminate()
+                service.wait(5)
+            project(generated)
+            command(
+                "node",
+                "node_modules/eslint/bin/eslint.js",
+                "src",
+                "--max-warnings=0",
+                at="frontend",
+            )
+            # Run in a single fork, with the test cache on writable temporary storage.
+            command(
+                "node",
+                "node_modules/vitest/vitest.mjs",
+                "run",
+                "--pool=forks",
+                "--maxWorkers=1",
+                "--minWorkers=1",
+                "--no-file-parallelism",
+                "--no-cache",
+                "--configLoader",
+                "native",
+                at="frontend",
+            )
+            gates = {
+                "ruff": "passed",
+                "eslint": "passed",
+                "vitest": "passed",
+                "openapi": "regenerated",
+            }
         command("node", "node_modules/typescript/bin/tsc", "--noEmit", at="frontend")
         command(
             "node",
@@ -313,6 +369,8 @@ def run(data):
         service = serve()
         try:
             surface = inspect_surface()
+            if generated and generated != contract.generate(api("openapi.json")["data"]):
+                raise ValueError("OpenAPI contract changed between generation and smoke test")
             payload = {
                 "dist": output,
                 "html": output["index.html"],
@@ -329,7 +387,13 @@ def run(data):
         finally:
             service.terminate()
             service.wait(5)
-        return {"dist": output, "surface": surface, "tests": tests.decode()[-250:]}
+        return {
+            "dist": output,
+            "surface": surface,
+            "tests": tests.decode()[-250:],
+            "generated": generated,
+            "checks": gates,
+        }
     proc = serve()
     try:
         if action == "invoke":

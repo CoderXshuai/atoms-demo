@@ -4,7 +4,7 @@ from time import time
 
 from sqlalchemy import or_, select, update
 
-from . import storage
+from . import meter, storage
 from .db import Assignment, Candidate, Progress, Project, Run, Version, uid
 from .workspace import signature
 
@@ -116,6 +116,14 @@ class Journal:
                 repairs=row.repairs,
                 previous=previous,
                 result=row.result,
+                prior=meter.totals(
+                    data.get("usage", {})
+                    for data in db.scalars(
+                        select(Run.result).where(
+                            Run.project_id == p.id, Run.ticket == row.ticket, Run.id != row.id
+                        )
+                    )
+                ),
             )
 
     def check(self, db, job):
@@ -180,7 +188,16 @@ class Journal:
                     db.add(task)
                 elif repair or task.status == "done" and assignment.get("status") != "done":
                     raise Stale()
-                if assignment.get("retry"):
+                if assignment.get("execution"):
+                    if (
+                        task.status == "assigned"
+                        and assignment["status"] == "done"
+                        and task.execution
+                        and task.execution != assignment["execution"]
+                    ):
+                        raise Stale()
+                    task.execution = assignment["execution"]
+                elif assignment.get("retry"):
                     task.execution = uid()
                 task.status = assignment.get("status", "assigned")
                 task.evidence = assignment.get("evidence", {})
@@ -191,6 +208,11 @@ class Journal:
             r.expiry = time() + LEASE_SECONDS
             if details:
                 r.result = {**r.result, **details}
+                if "usage" in details:
+                    r.result = {
+                        **r.result,
+                        "ticketUsage": meter.totals([job.get("prior", {}), details["usage"]]),
+                    }
             if checkpoint:
                 r.result = {**r.result, "_work": checkpoint["artifact"]}
             if candidate:
@@ -216,6 +238,28 @@ class Journal:
                     checks = report["checks"]
                     suite = r.result.get("suite", [])
                     suite_id = r.result.get("suiteId")
+                    if publication.get("schema", {}).get("studio") and suite_id:
+                        check_task = db.get(Assignment, (r.id, report.get("dispatch", "")))
+                        if (
+                            not check_task
+                            or check_task.status != "done"
+                            or check_task.actor != "QA"
+                            or check_task.execution != report.get("executionId")
+                            or check_task.candidate != publication["artifact"]
+                            or check_task.evidence.get("reportId") != signature(report)
+                            or report.get("candidateId") != publication["artifact"]
+                            or report.get("commit") != publication["commit"]
+                            or not report.get("environment")
+                            or report.get("testRevision")
+                            != signature([suite, r.result.get("bindings", {})])
+                            or any(
+                                c.get("actual") is None
+                                or c.get("actual") != c.get("expected")
+                                and not t.get("contains")
+                                for c, t in zip(checks, suite, strict=False)
+                            )
+                        ):
+                            raise Stale()
                     if suite_id and (
                         report.get("suiteId") != suite_id or signature(suite) != suite_id
                     ):

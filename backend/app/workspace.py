@@ -40,7 +40,11 @@ def allowed(name, write=False):
         for part in name.split("/")
     ):
         return False
-    if name in ADMIN:
+    if name in ADMIN or name in (
+        "frontend/src/openapi.json",
+        "frontend/src/service.generated.ts",
+        "frontend/src/http.test.ts",
+    ):
         return not write
     if name.startswith(
         ("frontend/src/", "backend/app/", "backend/tests/", "backend/migrations/versions/")
@@ -57,6 +61,7 @@ def allowed(name, write=False):
         "frontend/tsconfig.json",
         "frontend/index.html",
         "frontend/vite.config.mjs",
+        "frontend/eslint.config.mjs",
     )
 
 

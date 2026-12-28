@@ -4,7 +4,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import acceptance, coding, executor, history, storage
+from . import acceptance, coding, executor, history, stages, storage
 from . import observations as qa_signals
 from .agents import Agents
 from .artifacts import preview
@@ -68,9 +68,13 @@ def perform(flow, parent):
         if artifact
         else dict(original)
     )
+    if artifact and state.get("_workManifest") and signature(files) != state["_workManifest"]:
+        raise ExecutionError("工作副本与已保存的检查点摘要不符。")
     scope = job["scope"]
     if "rules" in scope:
         files["AGENTS.md"] = scope["rules"]
+    if job["mode"] == "build" and not job.get("restore"):
+        files["AGENTS.md"] = coding.toolkit.project_rules(files["AGENTS.md"], job["text"])
     intent = state.get("_route", {})
     selected = scope.get("selection")
     static = bool(
@@ -93,6 +97,7 @@ def perform(flow, parent):
         if not config.ai:
             return flow.emit("system", "credentials", "尚未接入模型服务。", "blocked")
         flow.roles = Agents(config)
+        flow.roles.prior = job.get("prior", {})
         flow.roles.usage.update(state.get("usage", {}))
     roles = flow.roles
     ctx = {
@@ -106,6 +111,9 @@ def perform(flow, parent):
     }
     if job["previous"]:
         ctx["当前验收标准"] = [(t["title"], t["expected"]) for t in job["previous"]]
+
+    def execution_id(key):
+        return signature([job["id"], job.get("lease"), key])[:32]
 
     def update(
         actor,
@@ -121,13 +129,29 @@ def perform(flow, parent):
     ):
         if next_phase:
             state["_phase"] = next_phase
-        info = {**(details or {}), "_phase": state.get("_phase", "route")}
+        info = {
+            "preferenceRevision": signature(scope.get("preferences", "")),
+            "rulesRevision": signature(files["AGENTS.md"]),
+            **(details or {}),
+            "_phase": state.get("_phase", "route"),
+        }
+        if "checkpoint" in kw:
+            info["_workManifest"] = signature(files)
         state.update(info)
         if dispatch:
             kw["assignment"] = dict(
                 key=dispatch,
                 status="assigned" if assigned else "done",
                 candidate=state.get("draft"),
+                execution=execution_id(dispatch),
+                evidence={
+                    "status": "assigned" if assigned else "completed",
+                    "summary": message[:500],
+                    "artifactRefs": [v for v in [state.get("_work"), state.get("draft")] if v],
+                    "evidenceRefs": [state.get("suiteId")] if state.get("suiteId") else [],
+                    "usage": dict(getattr(roles, "usage", {})),
+                    "reportId": signature(info["reports"][-1]) if info.get("reports") else None,
+                },
             )
         # Vercel consumers yield at durable boundaries. Local workers continue in-process.
         pause = bool(config.hosted and next_phase)
@@ -139,12 +163,26 @@ def perform(flow, parent):
 
     surface = state.get("_surface", {})
 
+    last_checks = {}
+
     def build():
-        nonlocal surface
+        nonlocal surface, last_checks
         validate(files)
         res = run("build")
         surface = res.get("surface", {})
-        if not parent and not sample:
+        if res.get("generated"):
+            files.update(res["generated"])
+            validate(files)
+        last_checks = {
+            "migration": "passed",
+            "pytest": res.get("tests", "")[-230:],
+            "typescript": "passed",
+            "vite": "passed",
+            "mount": "passed",
+            **res.get("checks", {}),
+        }
+        stage = stages.current(state, flow.repairs)
+        if not parent and not sample and (not stage or stage["last"]):
             acceptance.preflight(state.get("_direction", {}), files, original, surface)
         dist = res["dist"]
         return preview(dist["index.html"], dist.__getitem__), res["elapsed"]
@@ -165,6 +203,7 @@ def perform(flow, parent):
         req = {"用户": ctx["用户"], "计划": state["plan"], "规则": files["AGENTS.md"]}
         if after:
             req.update(coding.context(files))
+            req["关联代码"] = coding.toolkit.retrieve(files, ctx["用户"], "QA")
             req.update(
                 {
                     "接口与数据表": surface,
@@ -197,13 +236,46 @@ def perform(flow, parent):
             "模块": files["project.json"],
             "当前失败证据": state.get("_failures", []),
             "实施建议": state.get("_direction"),
+            "当前阶段": stages.current(state, flow.repairs),
+            "已完成阶段": [
+                {k: s.get(k) for k in ("id", "goal", "files", "interfaceChanges", "tables")}
+                for s in state.get("stages", [])
+            ],
+            "当前源码": coding.context(files) if state.get("stages") else {},
+            "当前接口": surface.get("routes", {}),
+            "修复": bool(flow.repairs),
             "反馈": state.get("_error", ""),
             "工具错误": state.get("_tool_errors", []),
-            "轮次": f"{state.get('_step', 0) + 1}/8，优先完成可编译的实现并 finish。",
+            "轮次": f"{state.get('_stage_step', 0) + 1}/8，优先完成可编译的实现并 finish。",
         }
 
-    for _ in range(55):
-        if phase == "route":
+    for _ in range(100):
+        if phase == "recheck":
+            source = state["_sealed"]
+            if (
+                signature(state["suite"]) != state["suiteId"]
+                or signature(files) != source["manifest"]
+            ):
+                raise ExecutionError("重验前源码或测试集校验失败。")
+            folder = flow.download(source["artifact"])
+            if history.checkout(folder, source["commit"]) != files:
+                raise ExecutionError("重验前 Git 工作树校验失败。")
+            payload = storage.pack(folder)
+            key = uid()
+            storage.restore_cache(config, key, payload)
+            sealed = {**source, "artifact": key}
+            if update(
+                "QA",
+                "recheck",
+                "沿用已封存的提交和测试集，重新采集证据。",
+                "reviewing",
+                details={"_sealed": sealed, "draft": key, "_work": key},
+                candidate={**sealed, "payload": payload},
+                dispatch=f"freeze-{flow.repairs}",
+                next_phase="test",
+            ):
+                return
+        elif phase == "route":
             if job.get("restore"):
                 update("system", "restore", "已从 Git 校验恢复目标及项目规则。", "checking")
                 html, elapsed = build()
@@ -278,11 +350,14 @@ def perform(flow, parent):
                 intent["scope"],
                 "planning",
                 next_phase="plan",
-                details={"_route": intent},
+                details={"_route": intent, "routing": intent},
             ):
                 return
         elif phase == "plan":
             ctx["复现结果"] = state.get("reproduction")
+            ctx["原文片段"] = state.get("_route", {}).get("parts", [])
+            if parent:
+                ctx["关联代码"] = coding.toolkit.retrieve(original, ctx["用户"], "Leader")
             if needs_model:
                 ctx["约定"] = (
                     "围绕用户目标制定可复测的控件与业务约定，保持已有功能，优先复用合适的参考模块。"
@@ -295,7 +370,7 @@ def perform(flow, parent):
                     ctx["约定"] += (
                         "已有商品订单参考包含注册、角色、商品、库存、订单和销售。约定用 gate,name,password,enter,switch,logout,new,title,sku,price,initial,save,stock-0,plus-0,checkout,cancel-0,total 等现有控件。"
                     )
-                plan = roles.plan(ctx).model_dump()
+                plan = roles.architect(ctx)
                 if plan.get("clarification"):
                     return update(
                         "Leader",
@@ -335,6 +410,8 @@ def perform(flow, parent):
             direction = {"strategy": "console" if sample else "existing"}
             if needs_model and not parent:
                 direction = coding.direct(roles, request())
+                if len(state["plan"].get("work", {}).get("stages", [])) > 1:
+                    direction["strategy"] = "custom"
             elif parent and not json.loads(files["project.json"])["modules"]:
                 direction = {"strategy": "custom"}
             if direction["strategy"] in ("console", "collection") and not parent:
@@ -369,14 +446,17 @@ def perform(flow, parent):
         elif phase == "code":
             attempt = flow.repairs
             step = state.get("_step", 0)
-            if step >= 8:
+            stage = stages.current(state, attempt)
+            if state.get("_stage_step", step) >= 8:
                 return update("ER", "limit", "开发步骤达到上限，保留最新检查点。", "blocked")
             design = state.get("_design")
             observations = state.get("_observations", [])
             update(
                 "ER",
                 "task",
-                "读取工程上下文并执行授权工具。",
+                f"阶段 {stage['id']}/{stage['total']} · {stage['title']}"
+                if stage
+                else "读取工程上下文并执行授权工具。",
                 "developing",
                 dispatch=f"engineering-{attempt}-{step}",
                 assigned=True,
@@ -434,6 +514,7 @@ def perform(flow, parent):
                 checkpoint=checkpoint(),
                 details={
                     "_step": step + 1,
+                    "_stage_step": state.get("_stage_step", step) + 1,
                     "_observations": observations,
                     "_tool_errors": (
                         state.get("_tool_errors", []) + [o for o in observations if "error" in o]
@@ -470,8 +551,21 @@ def perform(flow, parent):
             ):
                 return
         elif phase == "build":
+            completed = state.get("stages", [])
+            stage = stages.current(state, flow.repairs)
             try:
                 html, elapsed = build()
+                if stage:
+                    proof = stages.evidence(
+                        stage,
+                        files,
+                        original,
+                        completed[-1] if completed else {},
+                        surface,
+                        elapsed,
+                        last_checks,
+                    )
+                    completed = [*completed, proof]
             except BuildError as exc:
                 n = state.get("_self", 0) + 1
                 if n == 2 and roles and not state.get("_replanned"):
@@ -505,8 +599,39 @@ def perform(flow, parent):
                     return
                 phase = "code"
                 continue
+            if stage and not stage["last"]:
+                key = uid()
+                proof["checkpoint"] = key
+                if update(
+                    "ER",
+                    "stage_checked",
+                    f"阶段 {stage['id']} 已检查并保存 · 下一阶段 {state['plan']['work']['stages'][len(completed)]['title']}",
+                    "developing",
+                    next_phase="code",
+                    dispatch=f"stage-{stage['id']}",
+                    details={
+                        "stages": completed,
+                        "stagePreview": key,
+                        "_surface": surface,
+                        "_self": 0,
+                        "_stage_step": 0,
+                        "_error": "",
+                        "_observations": [],
+                        "_tool_errors": [],
+                        "_work": key,
+                    },
+                    checkpoint={
+                        "artifact": key,
+                        "payload": storage.draft(config, key, files, html),
+                    },
+                ):
+                    return
+                phase = "code"
+                continue
             key = uid()
             commit = history.save(config.data_dir, key, files, html, parent)
+            if stage:
+                proof["checkpoint"] = key
             sealed = dict(
                 artifact=key, commit=commit, manifest=signature(files), schema={"studio": True}
             )
@@ -514,7 +639,10 @@ def perform(flow, parent):
                 roles
                 and not state.get("suite")
                 and surface.get("routes")
-                and state["_direction"]["strategy"] == "custom"
+                and (
+                    state["_direction"]["strategy"] == "custom"
+                    or state["plan"].get("work", {}).get("needs_script")
+                )
             )
             if update(
                 "ER",
@@ -523,12 +651,25 @@ def perform(flow, parent):
                 "reviewing",
                 details={
                     "_sealed": sealed,
+                    "stages": completed,
+                    "engineeringChecks": last_checks,
+                    "files": [
+                        k
+                        for k in sorted(files.keys() | original.keys())
+                        if files.get(k) != original.get(k)
+                    ],
                     "buildSeconds": elapsed,
                     "draft": key,
                     "_surface": surface,
                 },
                 checkpoint={**sealed, "payload": storage.pack(config.data_dir / key)},
-                next_phase="backend_design" if inspect_api else "review",
+                next_phase=(
+                    "backend_design"
+                    if state["_direction"]["strategy"] == "custom"
+                    else "script_design"
+                )
+                if inspect_api
+                else "review",
             ):
                 return
         elif phase == "backend_design":
@@ -553,6 +694,34 @@ def perform(flow, parent):
                 "reviewing",
                 details={"_backend_checks": checks},
                 dispatch="backend-design",
+                next_phase="script_design"
+                if state["plan"].get("work", {}).get("needs_script")
+                or len(state.get("stages", [])) > 1
+                or state["_direction"]["strategy"] == "custom"
+                else "review",
+            ):
+                return
+        elif phase == "script_design":
+            try:
+                scripts = acceptance.scripts(
+                    roles,
+                    job["text"],
+                    state["plan"],
+                    surface,
+                    files,
+                    state.get("_backend_checks", []),
+                )
+            except ExecutionError as exc:
+                return update(
+                    "QA", "missing_script", str(exc), "blocked", details={"error": str(exc)}
+                )
+            if update(
+                "QA",
+                "script",
+                f"已校验 {len(scripts)} 个独立 Python 测试脚本。",
+                "reviewing",
+                details={"_backend_checks": state.get("_backend_checks", []) + scripts},
+                dispatch="qa-script",
                 next_phase="review",
             ):
                 return
@@ -672,6 +841,11 @@ def perform(flow, parent):
             record = {
                 "attempt": flow.repairs,
                 "suiteId": state.get("suiteId"),
+                "candidateId": sealed["artifact"],
+                "executionId": execution_id(dispatch),
+                "dispatch": dispatch,
+                "testRevision": signature([cases, state.get("bindings", {})]),
+                "environment": result.get("environment", "isolated-test"),
                 "checks": checks,
                 "manifest": sealed["manifest"],
                 "commit": sealed["commit"],
@@ -751,6 +925,7 @@ def perform(flow, parent):
                 if not config.ai:
                     return update("system", "credentials", "返修需要可用的模型连接。", "blocked")
                 roles = flow.roles = Agents(config)
+                roles.prior = job.get("prior", {})
                 roles.usage.update(state.get("usage", {}))
             # Recheck the persisted status before decrementing the repair budget.
             update("QA", "failure", "业务断言失败，按原套件回归。", "testing")
@@ -761,7 +936,7 @@ def perform(flow, parent):
                 "repairing",
                 repair=True,
                 dispatch="repair-" + str(flow.repairs + 1),
-                details={"_step": 0, "_self": 0, "_retry": 0, "_error": ""},
+                details={"_step": 0, "_stage_step": 0, "_self": 0, "_retry": 0, "_error": ""},
                 next_phase="code",
             ):
                 return

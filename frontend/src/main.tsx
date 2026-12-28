@@ -68,8 +68,12 @@ export function Modal({
 }
 function Info({ settings, close }: { settings: Settings; close: () => void }) {
   const [pref, change] = useState('')
+  const [revisions, setRevisions] = useState<{ revision: number; rules: string }[]>([])
   const warn = useApp((s) => s.warn)
   useEffect(() => {
+    api<{ revision: number; rules: string }[]>('/preferences/history')
+      .then(setRevisions)
+      .catch((e) => warn(e.message))
     api<{ rules: string }>('/preferences')
       .then((x) => change(x.rules))
       .catch((e) => warn(e.message))
@@ -105,6 +109,23 @@ function Info({ settings, close }: { settings: Settings; close: () => void }) {
       <p>支持 React、FastAPI 和 PostgreSQL。商品订单示例无需模型即可运行。</p>
       <label>
         个人开发偏好
+        {revisions.length > 0 && (
+          <select
+            aria-label="载入历史偏好"
+            value=""
+            onChange={(e) => {
+              const r = revisions.find((x) => x.revision === Number(e.target.value))
+              if (r) change(r.rules)
+            }}
+          >
+            <option value="">载入历史偏好，保存后生效</option>
+            {revisions.map((r) => (
+              <option key={r.revision} value={r.revision}>
+                第 {r.revision} 版 · {r.rules.slice(0, 26) || '空白'}
+              </option>
+            ))}
+          </select>
+        )}
         <textarea
           className="rules"
           value={pref}

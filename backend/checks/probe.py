@@ -199,6 +199,20 @@ def initial_state(command):
     return restore
 
 
+def row_count(table, where):
+    from psycopg import sql
+
+    with psycopg.connect() as db:
+        db.read_only = True
+        db.execute("SET LOCAL statement_timeout = '2s'")
+        stmt = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+        if where:
+            stmt += sql.SQL(" WHERE ") + sql.SQL(" AND ").join(
+                sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(k)) for k in where
+            )
+        return db.execute(stmt, list(where.values())).fetchone()[0]
+
+
 def run(data, api, command):
     rows = []
     ui = []
@@ -210,8 +224,28 @@ def run(data, api, command):
             ui.append(c)
             continue
         actual = ""
-        if kind in ("scenario", "collection", "commerce"):
+        if kind in ("scenario", "collection", "commerce", "script"):
             restore()
+        if kind == "script":
+            from qa_script import Runner
+
+            try:
+                runner = Runner(c, api, row_count)
+                actual, category = runner.run()
+                events = runner.events
+            except Exception as exc:
+                actual, category, events = type(exc).__name__, "evidence", []
+            rows.append(
+                dict(
+                    title=c["title"],
+                    expected=c["expected"],
+                    actual=actual,
+                    category=category,
+                    passed=category == "pass" and actual == c["expected"],
+                    observations=events[:64],
+                )
+            )
+            continue
         try:
             if kind == "scenario":
                 actual = scenario(c, api)

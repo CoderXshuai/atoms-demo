@@ -6,6 +6,20 @@ import { api, useApp, type Target, type Snapshot } from './api'
 const bridge = String.raw`<script>
 (()=>{
  let enabled=false,hover,picked,old
+ const touched=new Set()
+ function reconcile(){
+   if(!touched.size)return
+   for(const node of touched)if(!node.isConnected)touched.delete(node)
+   if(!touched.size)parent.postMessage({type:'atoms:clean',nonce},'*')
+ }
+ new MutationObserver(reconcile).observe(document.documentElement,{childList:true,subtree:true})
+ function dirty(e){
+   if(enabled || !e.isTrusted)return
+   touched.add(e.target)
+   parent.postMessage({type:'atoms:dirty',nonce},'*')
+ }
+ addEventListener('input',dirty,true)
+ addEventListener('change',dirty,true)
  const pending=new Map()
  const nonce='__PREVIEW_CHANNEL__'
  if('__STUDIO__'==='yes'){
@@ -58,7 +72,7 @@ const bridge = String.raw`<script>
    picked=el
    const tag=el.tagName.toLowerCase()
    const count=[...document.querySelectorAll('[data-atom-line]')].filter(x=>x.dataset.atomLine===el.dataset.atomLine&&x.dataset.atomCol===el.dataset.atomCol&&x.dataset.atomFile===el.dataset.atomFile).length
-   parent.postMessage({type:'atoms:target',nonce,count:count||1,file:el.dataset.atomFile,tag,target:(el.getAttribute('data-test')||el.id||el.getAttribute('class')||tag).slice(0,90),
+   parent.postMessage({type:'atoms:target',nonce,count:count||1,ui:el.dataset.atomUi,record:el.closest('[data-atom-key]')?.dataset.atomKey,file:el.dataset.atomFile,tag,target:(el.getAttribute('data-test')||el.id||el.getAttribute('class')||tag).slice(0,90),
      label:(el.innerText||el.getAttribute('aria-label')||tag).trim().slice(0,140),line:Number(el.dataset.atomLine||0),col:Number(el.dataset.atomCol||0)},'*')
  },true)
 })()
@@ -70,7 +84,11 @@ export function Preview({
   selection,
   select,
   setEdit,
+  protect,
+  locked = false,
 }: {
+  protect: (number: number) => void
+  locked?: boolean
   snap: Snapshot
   pid: string
   selection: Target | null
@@ -98,6 +116,7 @@ export function Preview({
   )
   const warn = useApp((s) => s.warn)
   function reset() {
+    protect(0)
     refresh((i) => i + 1)
     setPick(false)
     select(null)
@@ -114,6 +133,24 @@ export function Preview({
       const target = frame.current?.contentWindow
       if (!target || event.source !== target || event.origin !== 'null' || !event.data) return
       const data = event.data
+      if(data.type==='atoms:clean' && data.nonce===nonce && !locked)protect(0)
+      if (data.type === 'atoms:dirty' && data.nonce === nonce && snap.number > 0 && !locked)
+        protect(snap.number)
+      if (locked && (data.type === 'atoms:records' || data.type === 'atoms:invoke')) {
+        target.postMessage(
+          {
+            nonce,
+            id: data.id,
+            type: data.type === 'atoms:invoke' ? 'atoms:http' : 'atoms:reply',
+            code: 409,
+            error: true,
+            data: { detail: '当前页面已保留，切换到最新版本后继续。' },
+          },
+          '*',
+        )
+        warn('已保留旧版输入。请切换到新版本再操作。')
+        return
+      }
       if (
         data.type === 'atoms:invoke' &&
         studio &&
@@ -136,6 +173,7 @@ export function Preview({
             body,
             token,
             draft: snap.draft,
+            previewRevision: snap.previewRevision,
             reads: batch.map((item) => item.path),
           })
           target.postMessage({ ...reply, code: response.code, data: response.data }, '*')
@@ -161,7 +199,7 @@ export function Preview({
         }
         return
       }
-      if (data.type === 'atoms:target' && pick) {
+      if (data.type === 'atoms:target' && pick && !locked) {
         if (data.nonce !== nonce) return
         if (
           typeof data.target !== 'string' ||
@@ -179,6 +217,11 @@ export function Preview({
         select({
           file,
           count: data.count,
+          ui_id: typeof data.ui === 'string' && /^ui-[a-f0-9]{16}$/.test(data.ui) ? data.ui : undefined,
+          record_id:
+            typeof data.record === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(data.record)
+              ? data.record
+              : undefined,
           all_instances: false,
           target: data.target.slice(0, 90),
           tag: data.tag.slice(0, 24),
@@ -217,14 +260,14 @@ export function Preview({
       window.removeEventListener('message', receive)
       window.removeEventListener('keydown', onKey)
     }
-  }, [pick, select, pid, snap, warn, nonce, studio])
+  }, [pick, select, pid, snap, warn, nonce, studio, protect, locked])
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ type: 'atoms:pick', enabled: pick }, '*')
   }, [pick])
   return (
     <div className={'preview ' + (full ? 'fullscreen' : '')}>
       <div className="bar">
-        {snap.number ? (
+        {snap.number && !locked ? (
           <button className={'select ' + (pick ? 'selected' : '')} onClick={() => setPick(!pick)}>
             <MousePointer2 />
             {pick ? '取消点选' : '点选修改'}

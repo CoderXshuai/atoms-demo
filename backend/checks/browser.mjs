@@ -19,6 +19,14 @@ const browser = await chromium.launch({
 const rows = []
 function compare(c, actual) {
   if (!c.contains) return actual === c.expected
+  // Compare explicit table columns as one contiguous row. Never join different rows.
+  if (c.expected.includes('｜') && actual.includes('\t')) {
+    const wanted=c.expected.split('｜').map(v=>v.replace(/\s+/g,''))
+    if (wanted.every(Boolean) && actual.split('\n').some(line=>{
+      const cells=line.split('\t').map(v=>v.replace(/\s+/g,''))
+      return cells.some((_,i)=>wanted.every((s,j)=>cells[i+j]===s))
+    })) return true
+  }
   // Preserve a boundary between adjacent numbers, including separate lines of a list.
   const normalize = (value) => value.replace(/(\d)\s+(?=\d)/g, '$1\u0001').replace(/\s+/g, '')
   const text = normalize(actual),
@@ -173,11 +181,29 @@ try {
         } else if (s.action === 'fill') await el.fill(s.value)
         else if (s.action === 'select') {
           await el.waitFor({ state: 'visible' })
-          const byValue = await el.evaluate(
-            (node, value) => Array.from(node.options).some((option) => option.value === value),
-            s.value,
-          )
-          await el.selectOption(byValue ? s.value : { label: s.value })
+          // Async option lists may be empty between the write and its refresh.
+          let option
+          for(let j=0;j<40 && !option;j++){
+            option=await el.evaluate((node, value)=>{
+              const items=Array.from(node.options).filter(o=>!o.disabled)
+              const numeric=items.filter(o=>o.value===value)
+              const labels=items.filter(o=>o.label===value)
+              if(numeric.length===1)return {value}
+              if(!numeric.length && labels.length===1)return {label:value}
+              return null
+            },s.value)
+            if(!option)await page.waitForTimeout(100)
+          }
+          if(!option)throw Error('locator.selectOption: no unique enabled option')
+          await el.selectOption(option)
+        } else if (s.action === 'wait' && s.value.includes('｜')) {
+          let matched = false
+          for(let j=0; j<36 && !matched; j++){
+            const visible=await el.evaluateAll(nodes=>nodes.filter(n=>n.checkVisibility({opacityProperty:true,visibilityProperty:true})).map(n=>n.innerText))
+            matched=visible.some(text=>compare({contains:true,expected:s.value},text))
+            if(!matched)await page.waitForTimeout(100)
+          }
+          if(!matched)throw Error('No visible row matched the requested columns')
         } else if (s.action === 'wait') await el.filter({ hasText: s.value }).first().waitFor()
         else throw Error('Unsupported action')
       }

@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from . import toolkit
 from .agents import Intent
 from .runtime import BuildError
 from .workspace import CATALOG, allowed, hash_of, recipe, summary, validate
@@ -14,6 +15,7 @@ from .workspace import CATALOG, allowed, hash_of, recipe, summary, validate
 
 class Tool(BaseModel):
     tool: Literal[
+        "guide",
         "read",
         "search",
         "diff",
@@ -58,6 +60,16 @@ class Direction(BaseModel):
     extra_changes: list[str] = Field(max_length=10)
 
 
+class Fragment(BaseModel):
+    text: str = Field(min_length=1, max_length=800)
+    kind: Literal["create", "change", "bug", "question", "clarify", "unsupported"]
+    relation: Literal["current", "new", "uncertain"]
+
+
+class Routing(Intent):
+    parts: list[Fragment] = Field(min_length=1, max_length=12)
+
+
 def context(files):
     return {
         "工程文件": list(files),
@@ -69,11 +81,15 @@ def context(files):
 
 
 def route(roles, request):
-    return roles.ask(
-        Intent,
-        "Router 只做意图识别，用中文简述。支持 React、FastAPI、PostgreSQL、多角色与自定义业务。涉及外部真实支付或服务密钥选 clarify。",
+    decision = roles.ask(
+        Routing,
+        "Router 只识别用户意图。支持 React、FastAPI、PostgreSQL、多角色与自定义业务。涉及外部真实支付或服务密钥选 clarify。"
+        "parts 按原文逐项摘录本轮明确要求，逐项标注意图及与历史任务关系，不拆解业务、不作授权。多项含写入时仅在确实有修改要求时选 change 或 create。scope 中文简述。",
         request,
     ).model_dump()
+    # Router annotations cannot change the original prompt or authorize a new task.
+    decision["parts"] = [p for p in decision.get("parts", []) if p["text"] in request["用户"]]
+    return decision
 
 
 def from_scratch(text):
@@ -152,6 +168,9 @@ def independent(roles, request, commerce, review=False):
 
 def feedback(files, tool, old, windows):
     name = tool.path
+    toolkit.allow("ER", tool.tool)
+    if tool.tool == "guide":
+        return toolkit.guide(name)
     if tool.tool == "reference":
         if name not in CATALOG:
             raise ValueError("Unknown reference")
@@ -227,6 +246,8 @@ def edit(roles, request, files, old, previous, check):
     )
     dialogue = {
         "任务": request,
+        "可用工具": sorted(toolkit.register("ER", standalone)),
+        "只读范例": toolkit.GUIDES,
         "目录及版本": summary(files),
         "参考库": {} if standalone else {k: v[0] for k, v in CATALOG.items()},
         "模型": files.get("backend/app/models.py", "")[:3000],
@@ -262,11 +283,17 @@ def edit(roles, request, files, old, previous, check):
     }
     result = roles.ask(
         Batch,
+        "当前阶段有值时，只实施该阶段目标，依赖上一阶段工作副本。每一阶段都有独立编译测试，保持默认入口可运行。阶段任务完成就 finish，切勿提前包办后续阶段。最后一段完整联调，返修覆盖全部功能。优先使用当前源码，旧快照仅供参考。"
+        "为 JSON 路由声明具体的 Pydantic 响应模型，保证 OpenAPI 字段完整。"
+        "工程自检按 OpenAPI 自动生成只读 frontend/src/service.generated.ts 和 openapi.json，禁止自行写入。"
+        "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"
         "作为唯一写代码的 ER。按模块使用工具，能一次完成就同批 write 多个文件并以 finish 结束。progress 写实际工程动作。"
         "参数 path 是相对路径，find 指定 patch 唯一原文或 search 关键词或 read 起始行，value 为原始源代码或替换内容，未使用的参数填空字符串。"
+        "guide 只读查看范例，path 为范例名。多条 patch 一次原子应用，任何一条冲突整组不生效。"
         "read/search/diff 查看上下文，write 覆盖，patch 局部修改，delete 删除，reference 的 path 为模块名，npm 或 pip 的 path 是包名。"
         "check 触发实际工程检查并返回结果，finish 后仍有最终编译自检。禁止更改测试目标。"
         "frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
+        "端到端和验收脚本由 QA 独立负责，禁止写 frontend/tests、配置、README.md 和浏览器脚本。工程自测仅在 backend/tests/*.py 或 frontend/src/*.test.ts 中编写。"
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"
         "前端 React19，frontend/src/App.tsx 默认导出 App，styles.css，lucide-react，本地 state，严格 TS。遵守计划的 data-test 与可见文案，测试交互用真实按钮。"
         "业务数据用 ./http 的 api，禁止 localStorage 和外网。后端 backend/app/api.py 的 router 前缀已为 /api，SQLAlchemy Base 与 transaction 从 .db 导入。"
@@ -277,10 +304,36 @@ def edit(roles, request, files, old, previous, check):
     observations = []
     ready = False
     failed = False
+    patch_set = [t for t in result.actions if t.tool == "patch"]
+    grouped = len(patch_set) > 1
+    if grouped:
+        # Do not reorder patches across a read, build or dependency operation.
+        indices = [i for i, t in enumerate(result.actions) if t.tool == "patch"]
+        if indices[-1] - indices[0] + 1 != len(indices):
+            return (
+                False,
+                "请连续提交一组补丁",
+                [dict(tool="patch", path="", error="Group related patches together")],
+            )
+    applied = False
     for tool in result.actions:
         try:
-            if tool.tool == "reference" and standalone:
-                raise ValueError("本项目从头开发，不能安装预制业务模块。请自行实现。")
+            toolkit.allow("ER", tool.tool, standalone)
+            if hasattr(roles, "usage"):
+                roles.usage["tools"] = roles.usage.get("tools", 0) + 1
+            if grouped and tool.tool == "patch":
+                if applied:
+                    continue
+                applied = True
+                merged = files.copy()
+                successful = []
+                for patch in patch_set:
+                    value = feedback(merged, patch, old, [])
+                    successful.append(dict(tool="patch", path=patch.path, result=value))
+                validate(merged)
+                files.update(merged)
+                observations.extend(successful)
+                continue
             if tool.tool == "finish":
                 ready = not failed
                 break
@@ -298,6 +351,12 @@ def edit(roles, request, files, old, previous, check):
                 value = feedback(files, tool, old, observations)
             observations.append({"tool": tool.tool, "path": tool.path, "result": value})
         except (ValueError, KeyError, BuildError) as exc:
+            if grouped and tool.tool == "patch":
+                return (
+                    False,
+                    "补丁冲突，未应用整组补丁",
+                    [dict(tool="patch", path=patch.path, error=str(exc)[:1300])],
+                )
             observations.append({"tool": tool.tool, "path": tool.path, "error": str(exc)[:1300]})
             failed = True
     if failed:

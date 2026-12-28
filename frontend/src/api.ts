@@ -19,6 +19,7 @@ export type Check = {
   passed: boolean
   category?: string
   visual?: string
+  observations?: string[]
 }
 export type Report = {
   picture?: string
@@ -26,6 +27,9 @@ export type Report = {
   checks: Check[]
   commit?: string
   duration?: number
+  testRevision?: string
+  executionId?: string
+  environment?: { runtime: string; verifier: string }
 }
 export type Run = {
   id: string
@@ -47,8 +51,29 @@ export type Run = {
     reproduction?: Check[]
     inconclusive?: Check[]
     draft?: string
+    stagePreview?: string
     usage?: { input_tokens: number; output_tokens: number; calls: number }
-    plan?: { goal: string; tasks: string[]; acceptance: string[] }
+    stages?: {
+      id: number
+      title: string
+      files: string[]
+      interfaceChanges: string[]
+      seconds: number
+      manifest: string
+      checks: Record<string, string>
+    }[]
+    engineeringChecks?: Record<string, string>
+    suiteId?: string
+    ticketUsage?: { calls: number; input_tokens: number; output_tokens: number }
+    plan?: {
+      goal: string
+      tasks: string[]
+      acceptance: string[]
+      work?: {
+        defaults: string[]
+        stages: { id: number; title: string; goal: string; depends_on: number[]; rules: number[] }[]
+      }
+    }
     reports?: Report[]
     files?: string[]
     version?: number
@@ -56,6 +81,7 @@ export type Run = {
     implementation?: { strategy: 'custom' | 'console' | 'collection' | 'existing'; delivery?: string }
     suite?: {
       kind?: string
+      source?: string
       rules?: number[]
       requests?: { method: string; path: string; body: unknown; parallel: boolean; field?: string }[]
       queries?: { table: string; where: Record<string, unknown> }[]
@@ -70,6 +96,8 @@ export type Detail = Project & {
   versions: { number: number; commit: string; created: number; run_id: string }[]
 }
 export type Target = {
+  ui_id?: string
+  record_id?: string
   file?: string
   color?: string
   replacement?: string
@@ -93,7 +121,13 @@ export type Operation = {
   selection?: Target
   static?: boolean
 }
-export type Snapshot = { number: number; draft?: string; html: string; files: Record<string, string> }
+export type Snapshot = {
+  number: number
+  draft?: string
+  previewRevision?: string
+  html: string
+  files: Record<string, string>
+}
 
 export const finalStates = [
   'delivered',

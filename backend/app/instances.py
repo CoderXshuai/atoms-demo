@@ -23,6 +23,7 @@ class RequestBody(BaseModel):
     token: str | None = Field(None, max_length=1024)
     body: dict | list | None = None
     draft: str | None = Field(None, pattern="^[0-9a-f]{32}$")
+    previewRevision: str | None = Field(None, pattern="^[0-9a-f]{32}$")
 
 
 def save_data(config, snapshot):
@@ -117,9 +118,15 @@ def invoke(sessions, config, pid, owner, number, body):
             ikey = p.id if number == p.version else "history-" + key
         else:
             r = db.scalar(select(Run).filter_by(project_id=p.id, id=body.draft, owner=owner))
-            if not r or r.status in ("superseded", "cancelled") or not r.result.get("draft"):
+            if (
+                not r
+                or r.status in ("superseded", "cancelled")
+                or not (r.result.get("draft") or r.result.get("stagePreview"))
+            ):
                 raise HTTPException(404, "找不到草稿")
-            key = r.result["draft"]
+            key = r.result.get("draft") or r.result["stagePreview"]
+            if body.previewRevision and key != body.previewRevision:
+                raise HTTPException(409, "阶段已更新，请切换到最新预览。")
             ikey = "draft-" + key
         current = instance(db, ikey)
         if current.artifact and current.artifact != key:
@@ -137,7 +144,7 @@ def invoke(sessions, config, pid, owner, number, body):
                 "invoke",
                 retain=vm,
                 snapshot=read_data(config, current.data_ref),
-                request=body.model_dump(exclude={"draft", "reads"}),
+                request=body.model_dump(exclude={"draft", "reads", "previewRevision"}),
                 reads=body.reads,
             )
         except (BuildError, ExecutionError) as exc:

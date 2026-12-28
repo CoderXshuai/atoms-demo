@@ -167,6 +167,48 @@ function Feed({ p }: { p: Detail }) {
                       ))}
                     </div>
                   )}
+                  {actor === 'Leader' &&
+                    r.result.plan?.work?.defaults.map((text, i) => (
+                      <p key={i} className="entry">
+                        默认设置 · {text}
+                      </p>
+                    ))}
+                  {actor === 'ER' &&
+                    r.result.plan?.work?.stages.map((s) => {
+                      const proof = r.result.stages?.find((item) => item.id === s.id)
+                      return (
+                        <details key={s.id} className="entry">
+                          <summary>
+                            {proof
+                              ? '已检查'
+                              : s.id === (r.result.stages?.length ?? 0) + 1 && p.active === r.id
+                                ? '进行中'
+                                : '未完成'}{' '}
+                            · {s.title}
+                          </summary>
+                          <p>{s.goal}</p>
+                          <p>
+                            {s.depends_on.length ? '前置阶段 ' + s.depends_on.join('、') + ' · ' : ''}
+                            验收标准 {s.rules.join('、')}
+                          </p>
+                          {proof && (
+                            <>
+                              <p>
+                                检查点 {proof.manifest.slice(0, 10)} · {proof.seconds} 秒
+                              </p>
+                              <div className="paths">
+                                {proof.files.map((f) => (
+                                  <span key={f}>{f}</span>
+                                ))}
+                              </div>
+                              {proof.interfaceChanges.length > 0 && (
+                                <p>接口变化 {proof.interfaceChanges.join('、')}</p>
+                              )}
+                            </>
+                          )}
+                        </details>
+                      )
+                    })}
                   {actor === 'ER' && r.result.files && (
                     <details className="entry">
                       <summary>变更文件 · {r.result.files.length}</summary>
@@ -277,6 +319,15 @@ function Reports({ job }: { job: Job }) {
           当前应用累计请求 {count.calls} 次 · 成功写入 {count.writes} 次
         </p>
       )}
+      {job.result.engineeringChecks && (
+        <p>工程检查 · {Object.keys(job.result.engineeringChecks).join(' · ')}</p>
+      )}
+      {job.result.ticketUsage && (
+        <p>
+          本任务累计 {job.result.ticketUsage.calls} 次模型调用 ·{' '}
+          {job.result.ticketUsage.input_tokens + job.result.ticketUsage.output_tokens} token
+        </p>
+      )}
       {job.result.database?.tables.length ? <p>业务表 · {job.result.database.tables.join('、')}</p> : null}
       {!!job.assignments?.length && (
         <details>
@@ -337,6 +388,12 @@ function Reports({ job }: { job: Job }) {
                 Git {group.commit.slice(0, 10)} · 独立验收 {group.duration} 秒
               </p>
             )}
+            {group.executionId && (
+              <p>
+                执行 {group.executionId.slice(0, 10)} · 测试版本 {group.testRevision?.slice(0, 10)} ·{' '}
+                {group.environment?.runtime}
+              </p>
+            )}
             {group.checks.map((c, i) => {
               const test = job.result.suite?.[i]
               const backend = test?.kind === 'scenario'
@@ -345,7 +402,9 @@ function Reports({ job }: { job: Job }) {
                   <summary>
                     {c.passed ? <Check className="pass" /> : <X className="bad" />}
                     {c.title}
-                    <small>{test?.width ? test.width + ' px' : 'API / DB'}</small>
+                    <small>
+                      {test?.width ? test.width + ' px' : test?.kind === 'script' ? 'Python' : 'API / DB'}
+                    </small>
                     <ChevronDown />
                   </summary>
                   <div className="evidence">
@@ -389,6 +448,22 @@ function Reports({ job }: { job: Job }) {
                     ) : null}
                     <p>预期 {backend ? observation(c.expected) : c.expected}</p>
                     <p>实测 {backend ? observation(c.actual) : c.actual || '空内容'}</p>
+                    {test?.source && (
+                      <details>
+                        <summary>查看 QA 测试脚本</summary>
+                        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                          {test.source}
+                        </pre>
+                      </details>
+                    )}
+                    {!!c.observations?.length && (
+                      <details>
+                        <summary>执行记录 · {c.observations.length}</summary>
+                        {c.observations.map((line, j) => (
+                          <p key={j}>{line}</p>
+                        ))}
+                      </details>
+                    )}
                     {c.visual && <p>局部视觉复核 {c.visual}</p>}
                   </div>
                 </details>
@@ -462,7 +537,14 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
   const [width, resize] = useState(35)
   const [snap, show] = useState<Snapshot>()
   const [before, compare] = useState<Snapshot>()
-  const [history, view] = useState(0)
+  const [history, setHistory] = useState(0)
+  const [pinned, protect] = useState(0)
+  const hold = !!pinned && pinned !== p.version && !history
+  function view(n: number) {
+    if (pinned && !confirm('切换会清除当前预览中的输入。确认切换？')) return
+    protect(0)
+    setHistory(n)
+  }
   const [selection, select] = useState<Target | null>(null)
   const [edit, setEdit] = useState('')
   const [rules, setRules] = useState<string>()
@@ -474,10 +556,14 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
     ? p.runs.find((r) => r.result.version === history)!
     : p.runs.find((r) => r.id === p.active) || p.runs.at(-1)!
   const readable = !['cancelled', 'superseded'].includes(job.status)
-  const sourceOnly = !p.version && readable && !job.result.draft && !!job.sourceRevision
-  const number = history || (sourceOnly ? -1 : followDraft && p.active && job.result.draft ? 0 : p.version)
-  const draftRun = number <= 0 && readable && (sourceOnly || job.result.draft) ? job.id : null
-  const revision = sourceOnly ? job.sourceRevision : draftRun ? job.result.draft : null
+  const runnable = job.result.draft || job.result.stagePreview
+  const sourceOnly = !p.version && readable && !runnable && !!job.sourceRevision
+  const number =
+    history ||
+    (hold ? pinned : 0) ||
+    (sourceOnly ? -1 : followDraft && p.active && runnable ? 0 : p.version)
+  const draftRun = number <= 0 && readable && (sourceOnly || runnable) ? job.id : null
+  const revision = sourceOnly ? job.sourceRevision : draftRun ? runnable : null
   const tab = chosenTab ?? (sourceOnly ? 1 : 0)
   useEffect(() => {
     if (!number && !draftRun) {
@@ -613,23 +699,38 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
               </button>
             ))}
             <span className="grow" />
-            {!history && working && !!p.version && job.result.draft && (
-              <button onClick={() => follow(!followDraft)}>
+            {!history && working && !!p.version && runnable && (
+              <button
+                onClick={() => {
+                  if (!pinned || confirm('查看候选会清除预览中的输入。确认切换？')) {
+                    protect(0)
+                    follow(!followDraft)
+                  }
+                }}
+              >
                 {followDraft ? '返回稳定版' : '查看候选'}
               </button>
             )}
             <span className="tag">
               {history
                 ? '历史版本'
-                : sourceOnly
-                  ? '开发草稿'
-                  : draftRun
-                    ? '未验收'
-                    : p.version
-                      ? '已验收 V' + p.version
-                      : '尚未交付'}
+                : hold
+                  ? '保留 V' + pinned
+                  : sourceOnly
+                    ? '开发草稿'
+                    : draftRun
+                      ? '未验收'
+                      : p.version
+                        ? '已验收 V' + p.version
+                        : '尚未交付'}
             </span>
           </div>
+          {hold && (
+            <div className="history-line" role="status">
+              已保留当前输入，旧页面暂停写入。
+              <button onClick={() => protect(0)}>切换到 V{p.version}</button>
+            </div>
+          )}
           {history > 0 && (
             <div className="history-line">
               历史快照 · 使用空白数据<button onClick={() => view(0)}>返回当前版本</button>
@@ -641,6 +742,8 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
                 <div className={'surface ' + (tab ? 'off' : '')}>
                   <Preview
                     key={number}
+                    protect={protect}
+                    locked={hold}
                     snap={snap}
                     pid={p.id}
                     selection={selection}

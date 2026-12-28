@@ -22,8 +22,10 @@ from .config import Settings
 from .db import (
     Assignment,
     Base,
+    Candidate,
     Input,
     Instance,
+    PreferenceRevision,
     Preferences,
     Progress,
     Project,
@@ -42,6 +44,8 @@ TOPIC = "atoms-ready"
 
 
 class Target(BaseModel):
+    ui_id: str | None = Field(None, pattern="^ui-[a-f0-9]{16}$")
+    record_id: str | None = Field(None, pattern="^[a-zA-Z0-9_-]{1,64}$")
     file: str = Field(default="src/App.tsx", max_length=178)
     count: int = Field(default=1, ge=1, le=2000)
     all_instances: bool = False
@@ -230,9 +234,40 @@ def create_app(config=None, *, start_worker=True):
             row = db.get(Preferences, owner)
             return {"rules": row.rules if row else ""}
 
+    @app.get("/api/preferences/history")
+    def preference_history(owner=auth):
+        with sessions() as db:
+            rows = db.scalars(
+                select(PreferenceRevision)
+                .filter_by(owner=owner)
+                .order_by(PreferenceRevision.revision.desc())
+                .limit(30)
+            )
+            return [
+                dict(revision=row.revision, rules=row.rules, created=row.created) for row in rows
+            ]
+
     @app.put("/api/preferences")
     def set_preferences(data: Defaults, owner=auth):
         with sessions.begin() as db:
+            if config.url.startswith("sqlite"):
+                db.execute(text("BEGIN IMMEDIATE"))
+            else:
+                db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:owner))"), {"owner": owner})
+            latest = db.scalar(
+                select(PreferenceRevision)
+                .filter_by(owner=owner)
+                .order_by(PreferenceRevision.revision.desc())
+                .limit(1)
+            )
+            if latest is None or latest.rules != data.rules:
+                db.add(
+                    PreferenceRevision(
+                        owner=owner,
+                        revision=1 if latest is None else latest.revision + 1,
+                        rules=data.rules,
+                    )
+                )
             db.merge(Preferences(owner=owner, rules=data.rules))
         return data
 
@@ -496,6 +531,59 @@ def create_app(config=None, *, start_worker=True):
             base_version=p.version,
             seq=0,
         )
+        if (
+            retry
+            and old.status == "blocked"
+            and old.result.get("inconclusive")
+            and old.result.get("_phase") == "test"
+            and old.result.get("_sealed")
+        ):
+            # A user retry at an evidence boundary must keep the same code, tests and repair debit.
+            sealed = old.result["_sealed"]
+            candidate = db.get(Candidate, old.result["draft"])
+            if not candidate or (
+                candidate.run_id,
+                candidate.id,
+                candidate.commit,
+                candidate.manifest,
+                candidate.attempt,
+                candidate.suite,
+            ) != (
+                old.id,
+                sealed["artifact"],
+                sealed["commit"],
+                sealed["manifest"],
+                old.repairs,
+                old.result["suite"],
+            ):
+                raise HTTPException(409, "原候选与冻结证据不一致，不能重试。")
+            r.repairs = old.repairs
+            r.result = {
+                k: v
+                for k, v in old.result.items()
+                if k
+                not in (
+                    "usage",
+                    "ticketUsage",
+                    "reports",
+                    "inconclusive",
+                    "draft",
+                    "_pictures",
+                    "_retry",
+                    "_observations",
+                )
+            }
+            r.result.update(
+                _phase="recheck",
+                _work=candidate.id,
+                _workManifest=candidate.manifest,
+                retryEvidence=dict(
+                    run=old.id,
+                    candidate=candidate.id,
+                    commit=candidate.commit,
+                    suiteId=old.result.get("suiteId"),
+                ),
+            )
         db.add(r)
         db.flush()
         t = db.get(Ticket, ticket)
@@ -729,6 +817,8 @@ def create_app(config=None, *, start_worker=True):
         prop = "_work" if source else "draft"
         with sessions() as db:
             r = db.get(Run, rid)
+            if r and not source and not r.result.get("draft"):
+                prop = "stagePreview"
             if (
                 not r
                 or r.owner != owner
@@ -741,6 +831,7 @@ def create_app(config=None, *, start_worker=True):
         return dict(
             number=-1 if source else 0,
             draft=rid,
+            previewRevision=key,
             files=storage.sources(parts),
             html=parts["preview.html"].decode("utf8"),
         )

@@ -76,7 +76,7 @@ def remote(config, payload, files, timeout, retain):
                 fixed = dependencies(files)
                 for name in ("package.json", "package-lock.json", "browser.mjs", "style.mjs"):
                     fixed["checks/" + name] = (CHECKS / name).read_text(encoding="utf8")
-                for name in ("box.py", "probe.py"):
+                for name in ("box.py", "probe.py", "qa_script.py", "contract.py"):
                     fixed[name] = (CHECKS / name).read_text(encoding="utf8")
                 bootstrap = (CHECKS / "bootstrap.py").read_text(encoding="utf8")
                 p = vm.run_command(
@@ -170,5 +170,17 @@ def execute(config, files, action, *, cloud=False, retain=None, **kwargs):
         if action in ("build", "style", "upgrade"):
             raise BuildError(reason)
         raise ExecutionError(reason)
+    from .workspace import signature
+
+    answer["environment"] = {
+        "runtime": "vercel-sandbox" if config.hosted or cloud else "wsl-linux",
+        "locks": signature(dependencies(files)),
+        "verifier": signature(
+            {
+                n: (CHECKS / n).read_text(encoding="utf8")
+                for n in ("box.py", "probe.py", "qa_script.py", "contract.py", "browser.mjs")
+            }
+        ),
+    }
     answer["elapsed"] = round(time.monotonic() - start, 2)
     return answer

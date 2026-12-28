@@ -144,6 +144,7 @@ dir="$root/"""
 mkdir -p "$dir"
 tar xf project.tar -C "$dir"
 chmod +x "$dir"/deps/pgserver/pginstall/bin/* "$dir"/node_modules/@esbuild/linux-x64/bin/esbuild
+if test -f "$dir/deps/bin/ruff"; then chmod +x "$dir/deps/bin/ruff";fi
 touch "$dir/ready"
 """,
     )

@@ -102,24 +102,17 @@ class Code(BaseModel):
 
 
 class Action(BaseModel):
-    action: Literal["click", "fill", "reload", "select", "wait", "gone"]
+    action: Literal["click", "fill", "reload", "select", "wait", "watchRemoval"]
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     value: str = Field(max_length=150)
 
 
 class Case(BaseModel):
     title: str = Field(min_length=1, max_length=100)
-    width: int
+    width: int = Field(ge=320, le=1920)
     steps: list[Action] = Field(max_length=15)
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     expected: str = Field(min_length=1, max_length=96)
-
-    @field_validator("width")
-    @classmethod
-    def check_width(cls, v):
-        if v not in (390, 1280):
-            raise ValueError("Unsupported viewport")
-        return v
 
     @field_validator("expected")
     @classmethod
@@ -153,7 +146,8 @@ def browser_contract(request):
         return LinkedSuite, (
             "rules 仅填该用例动作和断言能实际验证的标准序号，从1开始。请覆盖全部可在页面操作验证的标准。"
             "静态标题不能证明交互或计算正确。对 action、calculation、rejection 要实际操作后核对结果。"
-            "要证明旧内容消失，先 wait 确认目标显示旧值，再进行实际操作，最后用 gone 检查同一 target 和完全相同的非空 value 已消失。"
+            "验证旧内容消失只需一次 watchRemoval，放在改变状态的操作之前。target 填已显示的控件，value 填此时可见的非空旧文案。"
+            "执行器先等文案出现，后续 click、fill 或 select 后在最终状态核对消失。不要在执行完删除或收起动作后才声明观察。"
             "用例最终 target/expected 仍应断言当前可见的新状态或错误提示。仅看到新提示不能证明旧值消失。"
             "persistence 要在本例写入并确认完成后 reload 再读，api 和 concurrency 留给接口检查。"
             "不同页面状态分别建立用例。列表标识应在包含行的容器上，不能假设多个行的文本可以合并。"
@@ -301,6 +295,7 @@ class Agents:
                 "验收标准写出操作与能区分对错的结果，逐字保留数值、单位、上下界、否定条件和指定文案。禁止以参考模块替代要求。"
                 "proof 选关键证据：静态显示 visible、操作 action、数值计算 calculation、持久化 persistence、拒绝 rejection、并发互斥 concurrency、接口字段 api、清除旧结果 disappearance。"
                 "多个不同结果分开写。用户的明确要求优先于历史和默认值。澄清时 requirements 可为空。"
+                "按用户指定尺寸验收，无明确尺寸时手机用 390px、桌面用 1280px。"
                 "controls 统一规定 data-test 英文名、输入值和可见文案，列表容器标记必须包含各行。验收必须可执行。"
                 "work.stages 按依赖排序，序号从1开始，第一项 depends_on 为空，后续至少引用一个较早阶段。"
                 "每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
@@ -325,7 +320,7 @@ class Agents:
         return self.ask(
             contract,
             linking + "作为 QA，在看到实现前独立设计 2 至 4 个交互用例。每个用例从初始页面开始。"
-            "width 只能为 390 或 1280，target 使用 data-test 属性值，预期为元素可见文本片段，click 的 value 置空。"
+            "width 为计划明确的像素宽度（320 至 1920），默认 390 或 1280，target 使用 data-test 属性值，预期为元素可见文本片段，click 的 value 置空。"
             "每项从独立空数据开始，不能假设有种子、预先存在的记录、账号或其他测试留下的数据。先在本用例操作创建。"
             "select 的 value 用 option 的实际值。不要假设默认日期，禁止直接定位尚未创建的行。"
             "严格按约定控件和值，验证用户操作导致的状态变化。持久化请求在保存后先用 wait 等待目标包含 value 文案，再 reload 并检查。reload 的 target 为 page。每条用例从独立数据开始。",
@@ -337,7 +332,7 @@ class Agents:
         return self.ask(
             contract,
             linking
-            + "作为 QA，审阅实现，优先补齐缺失的标准，如无缺失再额外补充 1 个边界或窄屏场景。不可改变已有场景预期。每次从新页面、独立的空数据开始，必须自己创建前置记录，不能复用前一条用例的数据。width 只能为 390 或 1280，target 为 data-test，click 的 value 置空，断言使用可见文本。",
+            + "作为 QA，审阅实现，优先补齐缺失的标准，如无缺失再额外补充 1 个边界或窄屏场景。不可改变已有场景预期。每次从新页面、独立的空数据开始，必须自己创建前置记录，不能复用前一条用例的数据。width 为计划明确的像素宽度（320 至 1920），默认 390 或 1280，target 为 data-test，click 的 value 置空，断言使用可见文本。",
             request,
         )
 

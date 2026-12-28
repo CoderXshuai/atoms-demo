@@ -178,7 +178,7 @@ type Props = {
   after?: () => void
 }
 export function Composer({ selection, clear, active, initial, rules, after }: Props) {
-  const { submit, busy, stop, project } = useApp()
+  const { submit, busy, stop, project, settings } = useApp()
   const [value, setValue] = useState(initial || '')
   const [mode, setMode] = useState<Mode>('build')
   const [options, show] = useState(false)
@@ -194,7 +194,7 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
     }
   }, [initial])
   async function send() {
-    if (!value.trim() || busy) return
+    if (!settings || !value.trim() || busy) return
     if (
       selection &&
       (selection.count || 0) > 1 &&
@@ -304,7 +304,7 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
           <button
             aria-label="发送需求"
             className="send"
-            disabled={!value.trim() || busy}
+            disabled={!settings || !value.trim() || busy}
             onClick={() => void send()}
           >
             {busy ? <LoaderCircle className="spin" /> : <ArrowUp />}
@@ -331,7 +331,9 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
   )
 }
 function Home({ info }: { info: () => void }) {
-  const { projects, navigate, submit, busy } = useApp()
+  const { projects, navigate, submit, busy: submitting, settings } = useApp()
+  // First navigation also establishes the anonymous project owner.
+  const busy = submitting || !settings
   const [more, expand] = useState(false)
   const demo = () =>
     void submit({ mode: 'demo', text: '运行内置的 Still 专注计时器，检查构建和交互。' }).catch(() => {})

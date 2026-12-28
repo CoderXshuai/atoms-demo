@@ -4,6 +4,8 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+from pydantic import ValidationError
+
 from . import acceptance, coding, executor, history, stages, storage
 from . import observations as qa_signals
 from .agents import Agents
@@ -253,7 +255,17 @@ def perform(flow, parent):
                     f"仍未覆盖标准 {missing}，请只补充缺少的场景，不能改变原用例和预期。"
                 )
             except ValueError as exc:
-                req["上次定义的问题"] = str(exc)[:240]
+                if isinstance(exc, ValidationError):
+                    issues = exc.errors(include_input=False, include_url=False)
+                    detail = "，".join(
+                        f"{'.'.join(map(str, item['loc']))} {item['msg']}" for item in issues[:3]
+                    )
+                else:
+                    detail = str(exc)
+                req["上次定义的问题"] = detail[:240]
+        if not extra:
+            message = req.get("上次定义的问题", "没有返回可执行的页面断言。")
+            state["_qa_error"] = message
         return extra
 
     def request():
@@ -543,7 +555,7 @@ def perform(flow, parent):
                         "design",
                         f"已建立 {len(design) + len(contract(files))} 项初始检查。",
                         dispatch="design",
-                        details={"_design": design},
+                        details={"_design": design, "_qa_error": state.get("_qa_error")},
                     )
             progress = signature([signature(files), observations])
             repeats = state.get("_noProgress", 0) + 1 if state.get("_progress") == progress else 0
@@ -799,8 +811,18 @@ def perform(flow, parent):
             suite = state.get("suite")
             links = state.get("coverage", [])
             if not suite:
-                extra = qa_design(True)
                 initial = state.get("_design", [])
+                if state.get("resumedFrom") and not initial and state["plan"].get("requirements"):
+                    # An interrupted design may be missing. Reconstruct it from the original
+                    # brief only. No implementation, checks or observed outputs go into it.
+                    initial = qa_design()
+                    update(
+                        "QA",
+                        "design",
+                        f"按原计划建立 {len(initial)} 项独立检查。",
+                        details={"_design": initial, "_qa_error": state.get("_qa_error")},
+                    )
+                extra = qa_design(True)
                 api_cases = state.get("_backend_checks", [])
                 if custom_creation() or state["plan"].get("requirements"):
                     missing = acceptance.missing_rules(
@@ -814,6 +836,8 @@ def perform(flow, parent):
                         message = "QA 缺少独立页面场景或补测，暂停采纳。"
                         if missing:
                             message = f"验收标准 {missing} 尚无关联断言，暂停采纳。"
+                        if state.get("_qa_error"):
+                            message += "场景校验反馈：" + state["_qa_error"]
                         return update(
                             "QA", "missing_checks", message, "blocked", details={"error": message}
                         )

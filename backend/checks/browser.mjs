@@ -244,7 +244,7 @@ try {
           }
           if (!option) throw Error('locator.selectOption: no unique enabled option')
           await el.selectOption(option)
-        } else if (s.action === 'wait') {
+        } else if (s.action === 'wait' || s.action === 'watchRemoval') {
           let matched = false
           for (let j = 0; j < 36 && !matched; j++) {
             const visible = await visibleValues(el)
@@ -256,6 +256,7 @@ try {
           if (!matched)
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
           seen.add(JSON.stringify([s.target, s.value]))
+          if (s.action === 'watchRemoval') removed.push(s)
         } else if (s.action === 'gone') {
           if (!s.value.trim() || !seen.has(JSON.stringify([s.target, s.value]))) {
             category = 'evidence'

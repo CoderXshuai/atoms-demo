@@ -511,11 +511,13 @@ function Reports({ job }: { job: Job }) {
                                 ? '点击 ' + s.target
                                 : (s.action === 'wait'
                                     ? '等待显示 '
-                                    : s.action === 'gone'
-                                      ? '确认已消失 '
-                                      : s.action === 'select'
-                                        ? '选择 '
-                                        : '输入 ') +
+                                    : s.action === 'watchRemoval'
+                                      ? '先显示、操作后消失 '
+                                      : s.action === 'gone'
+                                        ? '确认已消失 '
+                                        : s.action === 'select'
+                                          ? '选择 '
+                                          : '输入 ') +
                                   s.value +
                                   ' → ' +
                                   s.target,

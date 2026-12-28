@@ -96,7 +96,7 @@ def supports(case, proof):
         if not changed:
             return False
         if proof == "disappearance":
-            return "gone" in steps
+            return "watchRemoval" in steps or "gone" in steps
         if proof == "persistence":
             return "reload" in steps[changed[0] + 1 :]
         if proof == "calculation":
@@ -154,6 +154,12 @@ def bind_browser_checks(cases, surface):
         item = dict(c)
         steps = item.get("steps", [])
         for i, step in enumerate(steps):
+            if step["action"] == "watchRemoval":
+                if not step["value"].strip() or not any(
+                    a["action"] in ("fill", "click", "select") for a in steps[i + 1 :]
+                ):
+                    raise ValueError("watchRemoval 必须在改变状态的操作之前观察非空旧文案。")
+            # Preserve the original two-step format for previously sealed runs.
             if step["action"] == "gone":
                 if not step["value"].strip() or not any(
                     s == {**step, "action": "wait"}

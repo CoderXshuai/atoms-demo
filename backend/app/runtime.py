@@ -98,6 +98,29 @@ def set_color(source, selection, color):
     return result.stdout.decode()
 
 
+def color_remote(config, source, selection, color):
+    with sandbox(config) as vm:
+        for file in ("package.json", "package-lock.json"):
+            vm.fs.write_text(file, (TEMPLATE / file).read_text(encoding="utf8"))
+        install(vm)
+        vm.fs.write_text(
+            "style.mjs",
+            (CHECKS / "style.mjs")
+            .read_text(encoding="utf8")
+            .replace("../template/package.json", "package.json"),
+        )
+        proc = vm.run_command(
+            "node",
+            ["style.mjs"],
+            input=json.dumps({**selection, "color": color, "source": source}).encode(),
+            capture_output=True,
+            kill_after=20,
+        )
+        if proc.returncode:
+            raise ExecutionError("目标已变化，请重新点选。")
+        return proc.stdout.decode()
+
+
 def run_browser(config, html, cases, *, fixture, files=None):
     files = files or template()
     payload = json.dumps(

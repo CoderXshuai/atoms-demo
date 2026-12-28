@@ -45,6 +45,9 @@ test('anonymous workbench, independent QA, source, editing and history', async (
     test.setTimeout(260000)
     await page.setViewportSize({ width: 1360, height: 870 })
     await page.getByRole('button', { name: '写入需求' }).click()
+    page.once('dialog', async (dialog) => {
+      await dialog.accept()
+    })
     await page.getByRole('button', { name: '发送需求' }).click()
     await expect(page.getByText('已验收 V2')).toBeVisible({ timeout: 145000 })
     await expect(frame.getByText('短休息')).toHaveCSS('color', 'rgb(96, 86, 235)')

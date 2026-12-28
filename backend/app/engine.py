@@ -87,14 +87,18 @@ class Flow:
             "publishing",
         )
         key = uid()
-        commit = save_artifact(self.config.data_dir, key, files, html, parent)
+        from .history import save
+
+        commit = (save if self.config.hosted else save_artifact)(
+            self.config.data_dir, key, files, html, parent
+        )
         package = dict(
             commit=commit,
             artifact=key,
             schema=json.loads(files["model.json"]),
             manifest=manifest(files),
         )
-        if self.config.worker_url and not hasattr(self.journal, "sessions"):
+        if self.config.hosted or (self.config.worker_url and not hasattr(self.journal, "sessions")):
             package["payload"] = storage.pack(self.config.data_dir / key)
         self.emit(
             "system",
@@ -135,6 +139,10 @@ class Flow:
     def execute(self):
         job = self.job
         parent = self.download(job["base"])
+        if self.config.fullstack and (job.get("studio") or (not parent and job["mode"] != "demo")):
+            from .pipeline import perform
+
+            return perform(self, parent)
         if job["restore"]:
             saved = self.download(job["restore"])
             original = storage.sources(storage.unpack(storage.pack(saved)))
@@ -160,7 +168,11 @@ class Flow:
             suite = example()
             self.emit("QA", "design", "载入 4 个固定验收场景，使用独立测试数据。")
             self.emit("ER", "build", "检查模板类型、编译产物及 Python 记录接口。", "checking")
-            html = runtime.local_check(lambda: None)
+            html = (
+                runtime.build_remote(self.config, files)
+                if self.config.hosted
+                else runtime.local_check(lambda: None)
+            )
             self.emit("ER", "checks", "示例已完成构建，交给 QA。")
         elif (
             color
@@ -183,7 +195,11 @@ class Flow:
             ]
             suite.extend(x for x in job["previous"] if not x.get("style"))
             self.emit("QA", "design", "核验浏览器计算样式，并保留已有交互用例。")
-            files["src/App.tsx"] = runtime.set_color(files["src/App.tsx"], selection, expected)
+            files["src/App.tsx"] = (
+                runtime.color_remote(self.config, files["src/App.tsx"], selection, expected)
+                if self.config.hosted
+                else runtime.set_color(files["src/App.tsx"], selection, expected)
+            )
             self.emit(
                 "ER",
                 "compile",
@@ -328,7 +344,11 @@ class Flow:
             for attempt in range(2):
                 try:
                     results = runtime.run_browser(
-                        self.config, html, suite, fixture=fixture, files=files
+                        self.config,
+                        html,
+                        suite,
+                        fixture=fixture and not self.config.hosted,
+                        files=files,
                     )
                     break
                 except runtime.ExecutionError:

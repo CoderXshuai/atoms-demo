@@ -11,7 +11,7 @@ $stage=Join-Path ([System.IO.Path]::GetTempPath()) ("atoms-build-"+[guid]::NewGu
 New-Item -ItemType Directory -Path $stage | Out-Null
 Push-Location $root
 try {
-    $files=@(git ls-files -- api backend/app backend/migrations backend/alembic.ini frontend/src frontend/public frontend/index.html frontend/vite.config.ts frontend/package.json frontend/package-lock.json frontend/tsconfig.json requirements.txt vercel.json .python-version)
+    $files=@(git ls-files -- api backend/app backend/checks backend/migrations backend/alembic.ini studio template frontend/src frontend/public frontend/index.html frontend/vite.config.ts frontend/package.json frontend/package-lock.json frontend/tsconfig.json requirements.txt vercel.json .python-version)
     if ($LASTEXITCODE -ne 0 -or $files.Count -lt 10) { throw 'Missing tracked sources' }
     foreach ($file in $files+@('.vercel/project.json')) {
         if ($file -match '(\.env|\.key|\.pem|\.atoms|\.sqlite|\.pyc|node_modules|(^|/)\.\./)') {

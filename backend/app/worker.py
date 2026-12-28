@@ -25,7 +25,7 @@ class Client:
                 "Authorization": "Bearer " + config.worker_secret.get_secret_value().strip(),
                 "X-Atoms-Client": "workbench",
             },
-            timeout=75,
+            timeout=275,
             follow_redirects=False,
         )
 
@@ -78,7 +78,7 @@ def main():
                     print("Picked up", job["id"][:8], job["mode"], flush=True)
                     Flow(config, client, job).run()
                     print("Released", job["id"][:8], flush=True)
-                check = time.monotonic() + 1200
+                check = time.monotonic() + 150
         except Exception as exc:
             log.warning("Worker connection error: %s", type(exc).__name__)
             if args.once:

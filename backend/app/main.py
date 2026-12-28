@@ -1,4 +1,4 @@
-"""Atoms workbench control plane. No model keys or generated code run in this process on Vercel."""
+"""Control plane. Application code runs only in the isolated project environment."""
 
 import asyncio
 import hashlib
@@ -13,13 +13,27 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from . import storage
 from .config import Settings
-from .db import Base, Progress, Project, Run, Version, database, uid
+from .db import (
+    Assignment,
+    Base,
+    Input,
+    Instance,
+    Preferences,
+    Progress,
+    Project,
+    Run,
+    Ticket,
+    Version,
+    database,
+    uid,
+)
+from .instances import RequestBody, invoke
 from .journal import TERMINAL, Journal, Stale, record, release
 
 log = logging.getLogger("atoms")
@@ -28,6 +42,12 @@ TOPIC = "atoms-ready"
 
 
 class Target(BaseModel):
+    file: str = Field(default="src/App.tsx", max_length=178)
+    count: int = Field(default=1, ge=1, le=2000)
+    all_instances: bool = False
+    font_size: int | None = Field(None, ge=9, le=120)
+    replacement: str | None = Field(None, max_length=150)
+    color: str | None = Field(None, pattern="^#[0-9a-fA-F]{6}$")
     version: int = Field(ge=1)
     target: str = Field(min_length=1, max_length=100)
     label: str = Field(max_length=180)
@@ -36,15 +56,44 @@ class Target(BaseModel):
     tag: str = Field(max_length=24)
 
 
-class Operation(BaseModel):
-    request_id: str = Field(min_length=8, max_length=64, pattern="^[a-zA-Z0-9_-]+$")
+class Action(BaseModel):
+    request_id: str = Field(
+        min_length=8,
+        max_length=64,
+        pattern="^[a-zA-Z0-9_-]+$",
+        validation_alias=AliasChoices("request_id", "requestId"),
+    )
+    base_version: int | None = Field(
+        None, ge=0, validation_alias=AliasChoices("base_version", "baseVersionId")
+    )
+
+
+class Reply(Action):
+    text: str = Field(default="", max_length=3200)
+    candidate: str | None = Field(None, pattern="^[a-f0-9]{32}$")
+    approve: bool | None = None
+
+
+class Restore(Action):
+    restore: int = Field(ge=1, validation_alias=AliasChoices("restore", "version", "versionId"))
+
+
+class Operation(Action):
+    ticket: str | None = Field(
+        None, pattern="^[a-f0-9]{32}$", validation_alias=AliasChoices("ticket", "ticketId")
+    )
     text: str = Field(min_length=1, max_length=3200)
-    mode: Literal["build", "plan", "demo", "restore"] = "build"
+    mode: Literal["build", "plan", "demo", "restore", "store"] = "build"
     restore: int | None = Field(default=None, ge=1)
     rules: str | None = Field(default=None, max_length=4600)
     selection: Target | None = None
     static: bool = False
     amend: bool = False
+    supplement: bool = False
+
+
+class Defaults(BaseModel):
+    rules: str = Field(max_length=1600)
 
 
 class Changes(BaseModel):
@@ -54,6 +103,10 @@ class Changes(BaseModel):
 
 def summary(p):
     return dict(id=p.id, title=p.title, active=p.active, version=p.version, updated=p.updated)
+
+
+def receipt(run, key):
+    return dict(id=run.project_id, run=run.id, operationId=key, runId=run.id, ticketId=run.ticket)
 
 
 def events(db, rid, start=0):
@@ -162,13 +215,26 @@ def create_app(config=None, *, start_worker=True):
                 path="/",
             )
         return dict(
-            ai=bool(config.worker_secret) if config.hosted else config.ai,
+            ai=config.ai or bool(config.hosted and config.worker_secret),
             cloud=config.hosted or config.cloud,
             hosted=config.hosted,
+            official=bool(config.hosted and config.ai),
             database="PostgreSQL" if config.url.startswith("postgres") else "SQLite",
             hourly=config.max_runs_per_hour,
             daily=config.daily_budget,
         )
+
+    @app.get("/api/preferences")
+    def preferences(owner=auth):
+        with sessions() as db:
+            row = db.get(Preferences, owner)
+            return {"rules": row.rules if row else ""}
+
+    @app.put("/api/preferences")
+    def set_preferences(data: Defaults, owner=auth):
+        with sessions.begin() as db:
+            db.merge(Preferences(owner=owner, rules=data.rules))
+        return data
 
     @app.get("/api/projects")
     def projects(owner=auth):
@@ -183,66 +249,121 @@ def create_app(config=None, *, start_worker=True):
                 )
             ]
 
+    def run_summary(db, r):
+        return dict(
+            id=r.id,
+            ticket=r.ticket,
+            mode=r.mode,
+            text=r.text,
+            status=r.status,
+            repairs=r.repairs,
+            sourceRevision=r.result.get("_step") if r.result.get("_work") else None,
+            result={k: v for k, v in r.result.items() if not k.startswith("_")},
+            assignments=[
+                dict(
+                    key=a.dispatch,
+                    actor=a.actor,
+                    status=a.status,
+                    execution=a.execution,
+                    candidate=a.candidate,
+                )
+                for a in db.scalars(select(Assignment).filter_by(run_id=r.id))
+            ],
+            base_version=r.base_version,
+            events=events(db, r.id),
+            created=r.created,
+        )
+
+    @app.get("/api/runs/{rid}")
+    def run_details(rid: str, owner=auth):
+        with sessions() as db:
+            r = db.get(Run, rid)
+            if not r or r.owner != owner:
+                raise HTTPException(404, "找不到任务。")
+            return {
+                **run_summary(db, r),
+                "project": r.project_id,
+                "budget": {"repairsLeft": 2 - r.repairs, "callsLimit": 28},
+                "retryOf": r.scope.get("retry_of"),
+            }
+
     @app.get("/api/projects/{pid}")
     def detail(pid: str, owner=auth):
         with sessions() as db:
             p = project(db, pid, owner)
             runs = db.scalars(select(Run).filter_by(project_id=p.id).order_by(Run.created))
-            history = [
-                dict(
-                    id=r.id,
-                    ticket=r.ticket,
-                    mode=r.mode,
-                    text=r.text,
-                    status=r.status,
-                    repairs=r.repairs,
-                    result=r.result,
-                    base_version=r.base_version,
-                    events=events(db, r.id),
-                    created=r.created,
-                )
-                for r in runs
-            ]
+            history = [run_summary(db, r) for r in runs]
             versions = [
                 dict(number=v.number, commit=v.commit, created=v.created, run_id=v.run_id)
                 for v in db.scalars(
                     select(Version).filter_by(project_id=p.id).order_by(Version.number.desc())
                 )
             ]
-            return dict(**summary(p), runs=history, versions=versions)
+            service = db.get(Instance, p.id)
+            return dict(
+                **summary(p),
+                runs=history,
+                versions=versions,
+                usage={"calls": service.calls, "writes": service.writes} if service else None,
+            )
 
-    def submit(db, owner, pid, op):
+    def submit(db, owner, pid, op, *, source=None, retry=False):
         if not op.text.strip():
             raise HTTPException(422, "请输入需求。")
         if config.url.startswith("postgres"):
             db.execute(text("SELECT pg_advisory_xact_lock(741605)"))
         else:
             db.execute(text("BEGIN IMMEDIATE"))
-        existing = db.scalar(select(Run).filter_by(owner=owner, request_id=op.request_id))
+        previous_input = db.get(Input, (owner, op.request_id))
+        existing = (
+            db.get(Run, previous_input.run_id)
+            if previous_input
+            else db.scalar(select(Run).filter_by(owner=owner, request_id=op.request_id))
+        )
         if existing:
-            if (pid and existing.project_id != pid) or existing.mode != op.mode:
+            if (
+                (pid and existing.project_id != pid)
+                or existing.mode != op.mode
+                or (
+                    previous_input
+                    and (
+                        previous_input.text != op.text.strip()
+                        or previous_input.kind
+                        != (
+                            "retry"
+                            if retry
+                            else "supplement"
+                            if op.supplement
+                            else "amend"
+                            if op.amend
+                            else op.mode
+                        )
+                    )
+                )
+                or (source and (existing.scope.get("retry_of") if retry else existing.id) != source)
+            ):
                 raise HTTPException(409, "请求编号已使用。")
-            return dict(id=existing.project_id, run=existing.id)
+            return receipt(existing, op.request_id)
         now = time()
         used = db.scalar(
             select(func.count())
             .select_from(Run)
             .where(Run.owner == owner, Run.created > now - 3600)
         )
-        if used >= config.max_runs_per_hour:
+        if not op.supplement and used >= config.max_runs_per_hour:
             raise HTTPException(429, "本小时测试次数已用完，请稍后重试。")
         if config.hosted:
             used = db.scalar(select(func.count()).select_from(Run).where(Run.created > now - 86400))
-            if used >= config.daily_budget:
+            if not op.supplement and used >= config.daily_budget:
                 raise HTTPException(429, "今天的云端试用额度已满。")
         if pid:
             p = db.scalar(select(Project).filter_by(id=pid, owner=owner).with_for_update())
             if not p:
                 raise HTTPException(404, "找不到项目。")
-            if op.mode == "demo":
+            if op.mode in ("demo", "store") and not retry:
                 raise HTTPException(422, "示例需要新建项目。")
         else:
-            if op.restore or op.selection or op.amend:
+            if op.restore or op.selection or op.amend or op.supplement or op.ticket:
                 raise HTTPException(422, "需要一个已有项目。")
             title = (
                 "Still · 专注计时器" if op.mode == "demo" else op.text.strip().splitlines()[0][:32]
@@ -250,16 +371,96 @@ def create_app(config=None, *, start_worker=True):
             p = Project(owner=owner, title=title)
             db.add(p)
             db.flush()
+        if op.base_version is not None and op.base_version != p.version:
+            raise HTTPException(409, "版本已更新，请刷新后重试。")
+        if op.restore and p.active:
+            raise HTTPException(409, "已有任务在运行，请等待完成或先取消。")
         if (op.mode == "restore") != bool(op.restore) or (
             op.restore and not db.get(Version, (p.id, op.restore))
         ):
             raise HTTPException(422, "未找到要恢复的版本。")
         if op.selection and (p.active or p.version != op.selection.version):
             raise HTTPException(409, "选中目标已过期，请重新点选。")
-        scope = op.model_dump(exclude_none=True, exclude={"request_id", "text", "mode", "amend"})
+        if op.selection and op.selection.count > 1 and not op.selection.all_instances:
+            raise HTTPException(409, "该位置由多个实例共享，请先确认修改范围。")
+        scope = op.model_dump(
+            exclude_none=True,
+            exclude={"request_id", "text", "mode", "amend", "ticket", "base_version"},
+        )
+        if op.static:
+            target = op.selection
+            scope["static"] = bool(
+                target
+                and (
+                    (
+                        target.color
+                        and op.text
+                        == f"把选中元素的文字颜色改为 {target.color}，保留原有内容和交互。"
+                    )
+                    or (
+                        target.font_size
+                        and op.text == f"把选中元素的字号改为 {target.font_size} px。"
+                    )
+                    or (
+                        target.replacement
+                        and op.text == f"把选中元素的文案改为「{target.replacement}」。"
+                    )
+                )
+            )
+        pref = db.get(Preferences, owner)
+        if pref:
+            scope["preferences"] = pref.rules
         ticket = uid()
         prompt = op.text.strip()
-        if op.amend:
+        if op.supplement:
+            last = db.scalar(
+                select(Run).filter_by(project_id=p.id).order_by(Run.created.desc()).limit(1)
+            )
+            if (
+                p.active
+                or not last
+                or (source and last.id != source)
+                or (op.ticket and last.ticket != op.ticket)
+                or last.status != "clarify"
+                or last.base_version != p.version
+                or last.result.get("suite")
+            ):
+                raise HTTPException(409, "该任务需要新一轮执行。")
+            last.text = last.text + "\n补充信息：" + prompt
+            last.result = {
+                k: v for k, v in last.result.items() if k in ("usage", "_route", "reproduction")
+            }
+            last.status = "queued"
+            p.active = last.id
+            record(db, last, "system", "resumed", "已收到补充信息，继续原任务。")
+            db.add(
+                Input(
+                    owner=owner,
+                    request_id=op.request_id,
+                    run_id=last.id,
+                    revision=p.revision,
+                    text=prompt,
+                    kind="supplement",
+                )
+            )
+            return receipt(last, op.request_id)
+        if retry:
+            old = db.get(Run, source)
+            if (
+                not old
+                or old.owner != owner
+                or old.project_id != p.id
+                or p.active
+                or old.status not in ("failed", "blocked", "cancelled")
+                or old.base_version != p.version
+            ):
+                raise HTTPException(409, "原任务已过期或不能重试。")
+            parent_ticket = db.get(Ticket, old.ticket)
+            if parent_ticket and parent_ticket.run_id != source:
+                raise HTTPException(409, "任务已有更新的执行。")
+            ticket = old.ticket
+            scope = {**old.scope, "retry_of": source}
+        elif op.amend:
             if not p.active or op.mode != "build":
                 raise HTTPException(409, "任务已结束，请重新提交。")
             old = db.get(Run, p.active)
@@ -280,6 +481,8 @@ def create_app(config=None, *, start_worker=True):
                 scope["prior"] = last.text[-3200:]
                 scope["previous_plan"] = last.result.get("plan")
                 ticket = last.ticket
+        if op.ticket and ticket != op.ticket:
+            raise HTTPException(409, "任务单已更新，请刷新。")
         r = Run(
             id=uid(),
             ticket=ticket,
@@ -295,16 +498,40 @@ def create_app(config=None, *, start_worker=True):
         )
         db.add(r)
         db.flush()
+        t = db.get(Ticket, ticket)
+        if not t:
+            t = Ticket(id=ticket, project_id=p.id, goal=prompt, run_id=r.id, revision=1)
+            db.add(t)
+        else:
+            t.revision += 1
+            t.goal = prompt
+            t.run_id = r.id
+        db.add(
+            Input(
+                owner=owner,
+                request_id=op.request_id,
+                run_id=r.id,
+                revision=t.revision,
+                text=prompt,
+                kind="retry" if retry else "amend" if op.amend else op.mode,
+            )
+        )
         if not p.active:
             p.active = r.id
         p.revision += 1
         p.updated = now
         record(db, r, "system", "accepted", "需求已保存，等待执行。")
-        return dict(id=p.id, run=r.id)
+        return receipt(r, op.request_id)
 
     def schedule(bg):
         if config.hosted:
-            enqueue()
+            from .delivery import schedule as push
+
+            try:
+                push(journal)
+            except Exception:
+                log.warning("Native queue unavailable, retaining job for retry")
+                enqueue()
         else:
             wake.set()
 
@@ -319,14 +546,125 @@ def create_app(config=None, *, start_worker=True):
         schedule(bg)
         return result
 
+    @app.post("/api/projects/{pid}/restore")
+    def restore(pid: str, body: Restore, bg: BackgroundTasks, owner=auth):
+        return create(
+            Operation(
+                **body.model_dump(),
+                mode="restore",
+                text=f"恢复 V{body.restore} 的源码，保留当前业务数据。",
+            ),
+            bg,
+            pid,
+            owner,
+        )
+
+    @app.post("/api/runs/{rid}/retry")
+    def retry_run(rid: str, body: Action, bg: BackgroundTasks, owner=auth):
+        with sessions.begin() as db:
+            r = db.get(Run, rid)
+            if not r or r.owner != owner:
+                raise HTTPException(404, "找不到任务。")
+            op = Operation(
+                **body.model_dump(), text=r.text, mode=r.mode, restore=r.scope.get("restore")
+            )
+            result = submit(db, owner, r.project_id, op, source=rid, retry=True)
+        schedule(bg)
+        return result
+
+    @app.get("/api/runs/{rid}/evidence/{candidate}")
+    def evidence(rid: str, candidate: str, owner=auth):
+        import base64
+
+        with sessions() as db:
+            r = db.get(Run, rid)
+            image = r.result.get("_pictures", {}).get(candidate) if r and r.owner == owner else None
+            if not image:
+                raise HTTPException(404, "未找到对应候选的截图。")
+            return Response(content=base64.b64decode(image, validate=True), media_type="image/jpeg")
+
+    @app.post("/api/runs/{rid}/input")
+    def run_input(rid: str, body: Reply, bg: BackgroundTasks, owner=auth):
+        with sessions.begin() as db:
+            pid = db.scalar(select(Run.project_id).filter_by(id=rid, owner=owner))
+            if not pid:
+                raise HTTPException(404, "找不到任务。")
+            if body.approve is None:
+                r = db.get(Run, rid)
+                op = Operation(
+                    request_id=body.request_id,
+                    base_version=body.base_version,
+                    mode=r.mode,
+                    text=body.text,
+                    supplement=True,
+                )
+                result = submit(db, owner, pid, op, source=rid)
+            else:
+                p = db.scalar(select(Project).filter_by(id=pid).with_for_update())
+                r = db.scalar(select(Run).filter_by(id=rid).with_for_update())
+                previous = db.get(Input, (owner, body.request_id))
+                kind = "approve" if body.approve else "decline"
+                if not body.candidate or r.result.get("draft") != body.candidate:
+                    raise HTTPException(409, "候选已更新，无法确认。")
+                if previous:
+                    if previous.run_id != rid or previous.kind != kind:
+                        raise HTTPException(409, "请求编号已使用。")
+                    return receipt(r, body.request_id)
+                if (
+                    p.active != rid
+                    or r.status != "confirming"
+                    or p.version != r.base_version
+                    or (body.base_version is not None and body.base_version != p.version)
+                    or r.result.get("_phase") != "publish"
+                    or not r.result.get("reports")
+                    or not all(c["passed"] for c in r.result["reports"][-1]["checks"])
+                ):
+                    raise HTTPException(409, "只有功能通过且等待确认的当前候选可操作。")
+                db.add(
+                    Input(
+                        owner=owner,
+                        request_id=body.request_id,
+                        run_id=rid,
+                        revision=p.revision,
+                        text=body.text,
+                        kind=kind,
+                    )
+                )
+                r.result = {**r.result, "confirmed": body.approve}
+                if body.approve:
+                    record(db, r, "system", "approved", "用户确认当前候选视觉效果。")
+                    r.status = "queued"
+                else:
+                    record(db, r, "system", "declined", "用户未采纳此候选，保留稳定版。")
+                    release(db, p, r, "cancelled")
+                result = receipt(r, body.request_id)
+        schedule(bg)
+        return result
+
     @app.post("/api/runs/{rid}/cancel")
-    def cancel(rid: str, bg: BackgroundTasks, owner=auth):
+    def cancel(rid: str, bg: BackgroundTasks, body: Action | None = None, owner=auth):
         with sessions.begin() as db:
             pid = db.scalar(select(Run.project_id).filter_by(id=rid, owner=owner))
             if not pid:
                 raise HTTPException(404, "不可操作该任务。")
             p = db.scalar(select(Project).filter_by(id=pid).with_for_update())
             r = db.scalar(select(Run).filter_by(id=rid, owner=owner).with_for_update())
+            if body:
+                previous = db.get(Input, (owner, body.request_id))
+                if previous:
+                    if previous.run_id != rid or previous.kind != "cancel":
+                        raise HTTPException(409, "请求编号已使用。")
+                    return {"ok": True}
+                db.add(
+                    Input(
+                        owner=owner,
+                        request_id=body.request_id,
+                        run_id=rid,
+                        revision=p.revision,
+                        text="取消",
+                        kind="cancel",
+                    )
+                )
             if r.status not in TERMINAL:
                 record(db, r, "system", "cancelled", "已停止，未采纳本轮结果。")
                 release(db, p, r, "cancelled")
@@ -387,21 +725,29 @@ def create_app(config=None, *, start_worker=True):
         )
 
     @app.get("/api/runs/{rid}/draft")
-    def candidate(rid: str, owner=auth):
+    def candidate(rid: str, source: bool = False, owner=auth):
+        prop = "_work" if source else "draft"
         with sessions() as db:
             r = db.get(Run, rid)
             if (
                 not r
                 or r.owner != owner
-                or not r.result.get("draft")
+                or not r.result.get(prop)
                 or r.status in ("superseded", "cancelled")
             ):
                 raise HTTPException(404, "找不到可用草稿。")
-            key = r.result["draft"]
+            key = r.result[prop]
         parts = storage.unpack(storage.load(config, key))
         return dict(
-            number=0, files=storage.sources(parts), html=parts["preview.html"].decode("utf8")
+            number=-1 if source else 0,
+            draft=rid,
+            files=storage.sources(parts),
+            html=parts["preview.html"].decode("utf8"),
         )
+
+    @app.post("/api/projects/{pid}/versions/{number}/invoke")
+    def call_project(pid: str, number: int, body: RequestBody, owner=auth):
+        return invoke(sessions, config, pid, owner, number, body)
 
     @app.get("/api/projects/{pid}/records")
     def records(pid: str, number: int, owner=auth):
@@ -420,7 +766,9 @@ def create_app(config=None, *, start_worker=True):
             current = db.get(Version, (p.id, p.version))
             if not current or p.version != number:
                 raise HTTPException(409, "历史版本只读。")
-            if not validate(changes.rows, current.schema_spec["fields"]):
+            if current.schema_spec.get("studio") or not validate(
+                changes.rows, current.schema_spec["fields"]
+            ):
                 raise HTTPException(422, "记录不符合数据模型。")
             saved = db.execute(
                 update(Project)
@@ -456,17 +804,24 @@ def create_app(config=None, *, start_worker=True):
                 command.upgrade(cfg, "head")
                 return dict(ready=True)
             if action == "notify":
-                return {"sent": enqueue()}
+                from .delivery import schedule as send_wakeup
+
+                send_wakeup(journal)
+                return {"sent": True}
             if action == "wake":
                 from .worker import notified
 
                 return {"wake": notified(config)}
             if action == "claim":
-                return journal.claim()
+                return None if config.ai else journal.claim("model")
             if action == "fetch":
                 return {"payload": journal.fetch(**body)}
             if action == "update":
                 journal.update(**body)
+                if body.get("status") in TERMINAL:
+                    from .delivery import schedule as push
+
+                    push(journal)
                 return dict(saved=True)
         except Stale as exc:
             raise HTTPException(409, "stale") from exc

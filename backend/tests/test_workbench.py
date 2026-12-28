@@ -24,6 +24,7 @@ HEAD = {"X-Atoms-Client": "workbench"}
 @pytest.fixture()
 def lab(tmp_path, monkeypatch):
     cfg = Settings(
+        fullstack=False,  # Replays the original single-page format.
         _env_file=None,
         data_dir=tmp_path,
         database_url="",

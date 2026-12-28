@@ -1,4 +1,5 @@
 """Vercel ASGI entry point for the control plane."""
+
 import sys
 from pathlib import Path
 

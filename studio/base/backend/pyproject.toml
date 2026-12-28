@@ -1,0 +1,21 @@
+[project]
+name = "studio-application"
+version = "1.0.0"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "sqlalchemy>=2.0.40,<2.1",
+  "psycopg[binary]>=3.2,<4",
+  "alembic>=1.16,<2",
+  "pydantic>=2.10,<3",
+  "pwdlib[argon2]>=0.2.1,<1",
+  "pytest>=8,<10",
+  "httpx>=0.28,<1",
+]
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true

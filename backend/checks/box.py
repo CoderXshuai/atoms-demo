@@ -1,0 +1,343 @@
+"""Disposable Linux entry point. Only used inside an isolated VM/user namespace."""
+
+import base64
+import json
+import os
+import shutil
+import subprocess as sp
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+root = Path.cwd()
+lib = Path(os.environ.get("ATOMS_LIB", root / "deps"))
+pg = lib / "pgserver/pginstall/bin"
+tmp = root / "cluster"
+python = sys.executable
+
+
+def command(*cmd, at=root, timeout=45, stdin=None):
+    p = sp.run(list(map(str, cmd)), input=stdin, capture_output=True, cwd=at, timeout=timeout)
+    if p.returncode:
+        raise ValueError(
+            (p.stdout + p.stderr).decode("utf8", "replace")[-1800:] or str(cmd[0]) + " failed"
+        )
+    return p.stdout
+
+
+def project(files):
+    for name, body in files.items():
+        file = root / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text(body, encoding="utf8")
+
+
+def init(data):
+    os.environ.update(
+        PGHOST="/tmp",
+        PGUSER="studio",
+        PGDATABASE="app",
+        PGPORT="55432",
+        DATABASE_URL="postgresql+psycopg://studio@127.0.0.1:55432/app",
+    )
+    command(
+        pg / "initdb",
+        "-A",
+        "trust",
+        "--encoding=UTF8",
+        "--locale=C",
+        "-U",
+        "studio",
+        "-D",
+        tmp,
+        "-N",
+    )
+    command(
+        pg / "pg_ctl",
+        "-D",
+        tmp,
+        "-l",
+        root / "pg.log",
+        "-o",
+        "-F -k /tmp -h 127.0.0.1 -p 55432 -c jit=off -c max_connections=26 -c shared_buffers=16MB",
+        "-w",
+        "start",
+    )
+    command(pg / "createdb", "app")
+    if data:
+        command(pg / "pg_restore", "--no-owner", "-d", "app", "-e", stdin=base64.b64decode(data))
+
+
+def dump():
+    # Previously generated APIs can finish a yield dependency after sending
+    # a response. Only checkpoint a database whose write transaction settled.
+    import psycopg
+
+    with psycopg.connect(autocommit=True) as db:
+        for _ in range(60):
+            if not db.execute(
+                "SELECT 1 FROM pg_stat_activity WHERE usename='app_service' AND xact_start IS NOT NULL LIMIT 1"
+            ).fetchone():
+                break
+            time.sleep(0.025)
+        else:
+            raise ValueError("Business transaction did not finish")
+    data = command(pg / "pg_dump", "-Fc", "--no-owner", "--no-privileges", "app")
+    if len(data) > 2200000:
+        raise ValueError("Project data exceeds snapshot budget")
+    return base64.b64encode(data).decode()
+
+
+def api(path, method="GET", body=None, token=None):
+    from urllib.error import HTTPError
+
+    headers = {"content-type": "application/json"}
+    if token:
+        headers["authorization"] = "Bearer " + token
+    req = urllib.request.Request(
+        "http://127.0.0.1:8080/api/" + path,
+        None if body is None else json.dumps(body).encode(),
+        headers,
+        method=method,
+    )
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    try:
+        r = urllib.request.build_opener(NoRedirect).open(req, timeout=8)
+    except HTTPError as exc:
+        r = exc
+    with r:
+        raw = r.read(350001)
+        if len(raw) > 350000:
+            raise ValueError("Response too large")
+        return {"code": r.status, "data": json.loads(raw) if raw else None}
+
+
+def serve():
+    import psycopg
+
+    # A service request gets DML on its business tables only. Maintenance
+    # privileges remain with the isolated migration and verification tools.
+    with psycopg.connect() as db:
+        db.execute("CREATE ROLE app_service LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE")
+        db.execute("GRANT USAGE ON SCHEMA public TO app_service")
+        db.execute(
+            "GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO app_service"
+        )
+        db.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_service")
+        if db.execute("SELECT to_regclass('public.alembic_version')").fetchone()[0]:
+            db.execute("REVOKE ALL ON alembic_version FROM app_service")
+    env = {
+        **os.environ,
+        "PGUSER": "app_service",
+        "DATABASE_URL": "postgresql+psycopg://app_service@127.0.0.1:55432/app",
+    }
+    proc = sp.Popen(
+        [
+            python,
+            "-m",
+            "uvicorn",
+            "app.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8080",
+            "--no-access-log",
+        ],
+        cwd="backend",
+        env=env,
+        stdout=sp.DEVNULL,
+        stderr=open("api.log", "wb"),
+    )
+    for _ in range(150):
+        if proc.poll() is not None:
+            break
+        try:
+            if api("health")["data"] == {"ok": True}:
+                return proc
+        except OSError:
+            pass
+        time.sleep(0.07)
+    proc.terminate()
+    raise ValueError(Path("api.log").read_text()[-1400:])
+
+
+def run(data):
+    action = data["action"]
+    project(data["files"])
+    if action == "style":
+        import re
+
+        target = data["target"]
+        file = target["file"]
+        if not file.startswith("frontend/src/") or not file.endswith(".tsx"):
+            raise ValueError("Invalid target")
+        args = {**target, "source": data["files"][file]}
+        if not args.get("color") and not args.get("font_size") and not args.get("replacement"):
+            args["color"] = re.search("#[a-fA-F0-9]{6}", data["prompt"]).group()
+        src = command(
+            "node", "checks/style.mjs", "--studio", stdin=json.dumps(args).encode()
+        ).decode()
+        selector = '[data-atom-file="{}"][data-atom-line="{}"][data-atom-col="{}"]'.format(
+            file[9:], args["line"], args["col"]
+        )
+        if args.get("replacement") is not None:
+            prop, value = "", args["replacement"]
+        elif args.get("font_size"):
+            prop, value = "font-size", str(args["font_size"]) + "px"
+        else:
+            prop, value = "color", "rgb({}, {}, {})".format(*bytes.fromhex(args["color"][1:]))
+        return {
+            "source": src,
+            "file": file,
+            "cases": [
+                dict(
+                    title=f"选中元素 {prop or '文案'} {file}:{args['line']}:{args['col']}",
+                    property=prop,
+                    selector=selector,
+                    expected=value,
+                    width=1280,
+                    steps=[],
+                )
+            ],
+        }
+    if action == "lock":
+        # Resolve without running lifecycle hooks, project setup code or source distributions.
+        for package in data["packages"]:
+            if package["kind"] == "npm":
+                command(
+                    "npm",
+                    "install",
+                    "--package-lock-only",
+                    "--save-exact",
+                    "--no-audit",
+                    "--no-fund",
+                    "--ignore-scripts",
+                    package["name"],
+                    at="frontend",
+                )
+            else:
+                command("uv", "add", "--no-build", "--no-sync", package["name"], at="backend")
+        return {
+            "locks": {
+                n: Path(n).read_text()
+                for n in [
+                    "frontend/package.json",
+                    "frontend/package-lock.json",
+                    "backend/pyproject.toml",
+                    "backend/uv.lock",
+                ]
+            }
+        }
+    init(data.get("snapshot"))
+    at = "backend"
+    if action != "invoke" or not data.get("snapshot"):
+        if not data.get("restore"):
+            command(python, "-m", "alembic", "upgrade", "head", at=at)
+            command(python, "-m", "alembic", "check", at=at)
+        else:
+            command(
+                python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_boot.py", at=at
+            )
+    if action == "build":
+        command(python, "-m", "compileall", "-q", "app", at=at)
+        tests = command(python, "-m", "pytest", "-q", "-p", "no:cacheprovider", at=at)
+        command("node", "node_modules/typescript/bin/tsc", "--noEmit", at="frontend")
+        command(
+            "node",
+            "node_modules/vite/bin/vite.js",
+            "build",
+            "--configLoader",
+            "native",
+            at="frontend",
+        )
+        dist = Path("frontend/dist")
+        output = {
+            f.relative_to(dist).as_posix(): f.read_text()
+            for f in dist.rglob("*")
+            if f.suffix in (".js", ".css", ".html")
+        }
+        if sum(len(body) for body in output.values()) > 2000000:
+            raise ValueError("Bundle too large")
+        service = serve()
+        try:
+            payload = {
+                "dist": output,
+                "html": output["index.html"],
+                "smoke": True,
+                "cases": [{"title": "mount", "expected": "mounted"}],
+            }
+            evidence = json.loads(
+                command(
+                    "node", "checks/browser.mjs", stdin=json.dumps(payload).encode(), timeout=25
+                )
+            )
+            if not evidence or not evidence[0]["passed"]:
+                raise ValueError("React mount failed: " + str(evidence)[:490])
+        finally:
+            service.terminate()
+            service.wait(5)
+        return {"dist": output, "tests": tests.decode()[-250:]}
+    proc = serve()
+    try:
+        if action == "invoke":
+            result = api(**data["request"])
+            if data.get("reads"):
+                result["reads"] = [
+                    api(path, token=data["request"].get("token")) for path in data["reads"]
+                ]
+            if data["request"]["method"] != "GET" and result["code"] < 400:
+                result["snapshot"] = dump()
+            return result
+        if action == "upgrade":
+            # Only smoke tests guarded by the platform run against the disposable copy.
+            from sqlalchemy import create_engine, inspect, text
+
+            engine = create_engine(os.environ["DATABASE_URL"])
+            inspector = inspect(engine)
+            schema = {}
+            for t in inspector.get_table_names():
+                if t == "alembic_version":
+                    continue
+                schema[t] = {
+                    c["name"]: [str(c["type"]), c["nullable"], bool(c.get("default"))]
+                    for c in inspector.get_columns(t)
+                }
+            with engine.begin() as conn:
+                conn.execute(text("select 1"))
+                for t, cols in data.get("baseline", {}).items():
+                    if t not in schema or any(
+                        schema[t].get(k, [""])[0] != v[0] for k, v in cols.items()
+                    ):
+                        raise ValueError("Incompatible table or column: " + t)
+                    for k, v in schema[t].items():
+                        if not v[1] and not v[2] and (k not in cols or cols[k][1] or cols[k][2]):
+                            raise ValueError("Old writes need a default for " + t + "." + k)
+            return {"snapshot": dump(), "schema": schema}
+        if action == "qa":
+            import probe
+
+            return probe.run(data, api, command)
+        raise ValueError("Bad action")
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+try:
+    payload = json.load(sys.stdin)
+    result = run(payload)
+except Exception as exc:
+    result = {"error": str(exc)[-2000:], "category": type(exc).__name__}
+finally:
+    if (tmp / "postmaster.pid").exists():
+        sp.run(
+            [pg / "pg_ctl", "-D", tmp, "-m", "immediate", "stop"], capture_output=True, timeout=8
+        )
+    if tmp.exists():
+        shutil.rmtree(tmp)
+print(json.dumps(result, ensure_ascii=False))

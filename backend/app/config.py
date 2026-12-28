@@ -28,8 +28,8 @@ class Settings(BaseSettings):
     database_url: str = ""
     openai_api_key: SecretStr | None = None
     openai_api_base: str = ""
-    openai_model: str = ""
-    router_model: str = ""
+    openai_model: str = "gpt-5.4" if os.getenv("VERCEL") else ""
+    router_model: str = "gpt-5.4-mini" if os.getenv("VERCEL") else ""
     vercel_token: SecretStr | None = None
     vercel_team_id: str = ""
     vercel_project_id: str = ""
@@ -38,9 +38,17 @@ class Settings(BaseSettings):
     secure_cookie: bool = bool(os.getenv("VERCEL"))
     max_runs_per_hour: int = Field(default=12, ge=1, le=100)
     allow_ai: bool = True
+    fullstack: bool = True
 
     @property
     def url(self):
+        if (
+            not self.database_url
+            and not self.hosted
+            and self.data_dir == BASE / ".atoms"
+            and (self.data_dir / "platform-pg.enabled").is_file()
+        ):
+            return dotenv_values(self.data_dir / ".env.postgres")["PLATFORM_URL"]
         url = self.database_url or "sqlite:///" + (self.data_dir / "platform.sqlite3").as_posix()
         if url.startswith(("postgres://", "postgresql://")):
             return "postgresql+psycopg://" + url.split("://", 1)[1]
@@ -55,7 +63,8 @@ class Settings(BaseSettings):
     @property
     def cloud(self):
         return bool(
-            (self.vercel_team_id and self.vercel_project_id and self.vercel_token)
+            self.hosted
+            or (self.vercel_team_id and self.vercel_project_id and self.vercel_token)
             or (
                 not self.hosted
                 and (BASE.parent / ".vercel/project.json").exists()
@@ -64,6 +73,11 @@ class Settings(BaseSettings):
         )
 
     def credentials(self):
+        if self.hosted and not self.vercel_token:
+            from vercel.oidc import get_credentials
+
+            auth = get_credentials()
+            return auth.token, auth.team_id, auth.project_id
         if self.vercel_token:
             return self.vercel_token.get_secret_value(), self.vercel_team_id, self.vercel_project_id
         project = json.loads((BASE.parent / ".vercel/project.json").read_text())

@@ -22,7 +22,9 @@ if ($Install) {
     Push-Location $backend
     try {
         Invoke-AtomsChecked 'uv' @('sync','--frozen','--python','3.12')
-        Invoke-AtomsChecked $python @('-m','alembic','upgrade','head')
+        Invoke-AtomsChecked $python @('..\ops\local_pg.py')
+        Invoke-AtomsChecked $python @('..\ops\platform_pg.py')
+        Invoke-AtomsChecked $python @('..\ops\prepare_linux.py')
         foreach ($folder in @('frontend','template','ops')) {
             Set-Location -LiteralPath (Join-Path $repository $folder)
             Invoke-AtomsChecked 'npm.cmd' @('ci','--no-audit','--no-fund')
@@ -47,6 +49,9 @@ if ($CloudWorker) {
     Start-AtomsProcess 'worker' $backend $python @('-m','app.worker')
 }
 if ($Local -or !$CloudWorker) {
+    if (!$Install -and (Test-Path (Join-Path $logdir 'platform-pg.enabled'))) {
+        Invoke-AtomsChecked $python @((Join-Path $PSScriptRoot 'local_pg.py'))
+    }
     Start-AtomsProcess 'local' $backend $python @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port','8050')
     Start-AtomsProcess 'web' (Join-Path $repository 'frontend') (Get-Command node.exe).Source @('node_modules/vite/bin/vite.js','--strictPort')
     Write-Output 'http://127.0.0.1:5173/'

@@ -5,7 +5,7 @@ from time import time
 from sqlalchemy import or_, select, update
 
 from . import storage
-from .db import Progress, Project, Run, Version, uid
+from .db import Assignment, Candidate, Progress, Project, Run, Version, uid
 
 TERMINAL = {
     "delivered",
@@ -57,10 +57,22 @@ class Journal:
         self.sessions = sessions
         self.config = config
 
-    def claim(self):
+    def claim(self, source=None):
         with self.sessions.begin() as db:
             at = time()
             cond = or_(Run.status == "queued", (Run.lease.is_not(None) & (Run.expiry < at)))
+            # A failed static edit needs model tools for the repair and its replay.
+            requires_repair = or_(
+                Run.repairs > 0, Run.result["_phase"].as_string().is_not_distinct_from("repair")
+            )
+            automatic = or_(
+                Run.mode.in_(("store", "restore", "demo")),
+                Run.scope["static"].as_boolean().is_(True),
+            )
+            if source == "model":
+                cond = cond & (~automatic | requires_repair)
+            elif source == "native":
+                cond = cond & automatic & ~requires_repair
             row = db.scalar(
                 select(Run)
                 .where(cond)
@@ -95,6 +107,10 @@ class Journal:
                 base_version=row.base_version,
                 base=base.artifact if base else None,
                 restore=src.artifact if src else None,
+                restore_commit=src.commit if src else None,
+                base_commit=base.commit if base else None,
+                studio=bool(base and base.schema_spec.get("studio")),
+                remote=self.config.hosted,
                 scope=row.scope,
                 repairs=row.repairs,
                 previous=previous,
@@ -115,7 +131,9 @@ class Journal:
     def fetch(self, job, key):
         with self.sessions.begin() as db:
             p, r = self.check(db, job)
-            if not db.scalar(select(Version).filter_by(project_id=p.id, artifact=key)):
+            if key not in [r.result.get("draft"), r.result.get("_work")] and not db.scalar(
+                select(Version).filter_by(project_id=p.id, artifact=key)
+            ):
                 raise Stale()
         return storage.load(self.config, key)
 
@@ -132,10 +150,13 @@ class Journal:
         repair=False,
         publication=None,
         candidate=None,
+        assignment=None,
+        checkpoint=None,
+        pause=False,
     ):
         # Upload the immutable object before acquiring SQL publication locks.
-        pending = publication or candidate
-        if pending and self.config.hosted:
+        pending = publication or candidate or checkpoint
+        if pending and self.config.hosted and "payload" in pending:
             with self.sessions.begin() as db:
                 self.check(db, job)
             storage.store(self.config, pending["artifact"], pending["payload"])
@@ -145,6 +166,23 @@ class Journal:
                 return
             if seq != r.seq + 1:
                 raise Stale()
+            if assignment:
+                key = (r.id, assignment["key"])
+                task = db.get(Assignment, key)
+                if not task:
+                    task = Assignment(
+                        run_id=r.id,
+                        dispatch=key[1],
+                        actor=actor,
+                        candidate=assignment.get("candidate"),
+                    )
+                    db.add(task)
+                elif repair or task.status == "done" and assignment.get("status") != "done":
+                    raise Stale()
+                if assignment.get("retry"):
+                    task.execution = uid()
+                task.status = assignment.get("status", "assigned")
+                task.evidence = assignment.get("evidence", {})
             if repair:
                 if r.repairs >= 2 or r.status != "testing":
                     raise Stale()
@@ -152,10 +190,25 @@ class Journal:
             r.expiry = time() + LEASE_SECONDS
             if details:
                 r.result = {**r.result, **details}
+            if checkpoint:
+                r.result = {**r.result, "_work": checkpoint["artifact"]}
             if candidate:
                 r.result = {**r.result, "draft": candidate["artifact"]}
+                if candidate.get("commit"):
+                    db.add(
+                        Candidate(
+                            id=candidate["artifact"],
+                            run_id=r.id,
+                            commit=candidate["commit"],
+                            manifest=candidate["manifest"],
+                            attempt=r.repairs,
+                            suite=r.result.get("suite", []),
+                        )
+                    )
             if publication:
                 if status != "delivered" or (r.mode != "restore" and not r.result.get("reports")):
+                    raise Stale()
+                if r.result.get("requiresConfirmation") and r.result.get("confirmed") is not True:
                     raise Stale()
                 if r.mode != "restore":
                     report = r.result["reports"][-1]
@@ -175,6 +228,56 @@ class Journal:
                     ):
                         raise Stale()
                 spec = publication["schema"]
+                if r.mode == "restore":
+                    source = db.get(Version, (p.id, r.scope["restore"]))
+                    proof = db.get(Run, source.run_id).result
+                    r.result = {
+                        **r.result,
+                        "suite": proof.get("suite", []),
+                        "restoredFrom": source.number,
+                        "sourceEvidence": proof.get("sourceEvidence", source.run_id),
+                    }
+                if spec.get("studio"):
+                    from .instances import upgrade
+                    from .runtime import BuildError
+
+                    if r.mode != "restore":
+                        sealed = db.get(Candidate, publication["artifact"])
+                        if not sealed or (
+                            sealed.run_id,
+                            sealed.attempt,
+                            sealed.commit,
+                            sealed.manifest,
+                            sealed.suite,
+                        ) != (
+                            r.id,
+                            r.repairs,
+                            publication["commit"],
+                            publication["manifest"],
+                            r.result.get("suite"),
+                        ):
+                            raise Stale()
+                    from .workspace import signature
+
+                    parts = storage.unpack(storage.load(self.config, publication["artifact"]))
+                    files = storage.sources(parts)
+                    if signature(files) != publication["manifest"]:
+                        raise Stale()
+                    try:
+                        info = upgrade(
+                            db, self.config, p, publication["artifact"], files, r.mode == "restore"
+                        )
+                    except BuildError:
+                        record(
+                            db,
+                            r,
+                            "system",
+                            "incompatible",
+                            "目标版本的迁移或读写兼容检查失败，保留当前版本和数据。",
+                        )
+                        release(db, p, r, "blocked")
+                        return
+                    r.result = {**r.result, "database": info}
                 prev = db.get(Version, (p.id, p.version)) if p.version else None
                 if prev and p.records and not compatible(prev.schema_spec, spec):
                     record(
@@ -204,8 +307,16 @@ class Journal:
             elif status == "delivered":
                 raise Stale()
             record(db, r, actor, kind, message)
-            if status in TERMINAL:
+            if status == "confirming":
+                r.status = status
+                r.lease = None
+                r.expiry = 0
+            elif status in TERMINAL:
                 release(db, p, r, status)
+            elif pause:
+                r.status = "queued"
+                r.lease = None
+                r.expiry = 0
             elif status:
                 r.status = status
             p.updated = time()

@@ -40,6 +40,58 @@ import { Logo, Composer, Modal } from './main'
 import { Preview } from './preview'
 const Viewer = lazy(() => import('./editor'))
 
+function RunActions({ job, project }: { job: Job; project: Detail }) {
+  const [busy, setBusy] = useState(false)
+  const { refresh, warn } = useApp()
+  const request = async (approve?: boolean) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const path = '/runs/' + job.id + (approve === undefined ? '/retry' : '/input')
+      await api(path, {
+        request_id: crypto.randomUUID(),
+        base_version: project.version,
+        approve,
+        ...(approve === undefined ? {} : { candidate: job.result.draft }),
+      })
+      await refresh(project.id)
+    } catch (err) {
+      warn((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (job.status === 'confirming' && job.id === project.active)
+    return (
+      <div className="issue">
+        <p>功能检查已通过。请确认当前候选的视觉效果。</p>
+        <img
+          style={{ width: '100%', borderRadius: 8 }}
+          alt="等待确认的候选截图"
+          src={'/api/runs/' + job.id + '/evidence/' + job.result.draft}
+        />
+        <button disabled={busy} className="text" onClick={() => void request(true)}>
+          确认并交付
+        </button>
+        <button disabled={busy} className="text" onClick={() => void request(false)}>
+          保留原版
+        </button>
+      </div>
+    )
+  if (
+    !project.active &&
+    job === project.runs.at(-1) &&
+    job.base_version === project.version &&
+    ['failed', 'blocked', 'cancelled'].includes(job.status)
+  )
+    return (
+      <button disabled={busy} className="text" onClick={() => void request()}>
+        重新执行任务
+      </button>
+    )
+  return null
+}
+
 function Feed({ p }: { p: Detail }) {
   const refresh = useApp((s) => s.refresh)
   const active = p.runs.find((r) => r.id === p.active)
@@ -116,11 +168,14 @@ function Feed({ p }: { p: Detail }) {
                     </div>
                   )}
                   {actor === 'ER' && r.result.files && (
-                    <div className="paths">
-                      {r.result.files.map((f) => (
-                        <span key={f}>{f}</span>
-                      ))}
-                    </div>
+                    <details className="entry">
+                      <summary>变更文件 · {r.result.files.length}</summary>
+                      <div className="paths">
+                        {r.result.files.map((f) => (
+                          <span key={f}>{f}</span>
+                        ))}
+                      </div>
+                    </details>
                   )}
                 </details>
               )
@@ -142,6 +197,7 @@ function Feed({ p }: { p: Detail }) {
                 </button>
               )}
             </div>
+            <RunActions job={r} project={p} />
             {['failed', 'blocked'].includes(r.status) && (
               <div className="issue">{r.result.error || r.events.at(-1)?.message}</div>
             )}
@@ -152,12 +208,15 @@ function Feed({ p }: { p: Detail }) {
   )
 }
 function Reports({ job }: { job: Job }) {
-  const items = job.result.reports || []
+  const count = useApp((s) => s.project?.usage)
+  const restored = useApp((s) => s.project?.runs.find((r) => r.id === job.result.sourceEvidence))
+  const items = job.result.reports || restored?.result.reports || []
   const usage = job.result.usage
   const duration = Math.max(0, Math.round((job.events.at(-1)?.created || job.created) - job.created))
   return (
     <div className="reports">
       <h2>验收报告</h2>
+      {restored && <p>已恢复 V{job.result.restoredFrom} 的代码和规则，以下是原版本的验收证据。</p>}
       <p>
         {statusText[job.status]} · QA 返修 {job.repairs} / 2 · 耗时 {duration} 秒
       </p>
@@ -167,7 +226,45 @@ function Reports({ job }: { job: Job }) {
           {usage.output_tokens.toLocaleString()} tokens
         </p>
       )}
-      {job.mode === 'restore' && <p>已恢复经过验收的版本，原始报告保留在对应的交付轮次中。</p>}
+      {job.result.buildSeconds != null && (
+        <p>
+          工程检查 {job.result.buildSeconds} 秒 · 数据库就绪 {job.result.database?.elapsed ?? '—'} 秒
+        </p>
+      )}
+      {count && (
+        <p>
+          当前应用累计请求 {count.calls} 次 · 成功写入 {count.writes} 次
+        </p>
+      )}
+      {job.result.database?.tables.length ? <p>业务表 · {job.result.database.tables.join('、')}</p> : null}
+      {!!job.assignments?.length && (
+        <details>
+          <summary>
+            任务单 {job.ticket.slice(0, 8)} · {job.assignments.length} 次派工
+          </summary>
+          {job.assignments.map((task) => (
+            <p key={task.key}>
+              {task.actor} · {task.key} · {task.status === 'done' ? '已完成' : '已派发'} ·{' '}
+              {task.execution.slice(0, 8)}
+            </p>
+          ))}
+        </details>
+      )}
+      {job.result.reproduction?.map((item) => (
+        <p key={item.title}>
+          复现 · {item.title} · {item.actual}
+        </p>
+      ))}
+      {job.result.inconclusive
+        ?.filter((item) => !item.passed)
+        .map((item) => (
+          <p key={item.title}>
+            补证 · {item.title} · {item.actual}
+          </p>
+        ))}
+      {job.mode === 'restore' && job.status === 'delivered' && !restored && (
+        <p>已恢复经过验收的版本，原始报告保留在对应的交付轮次中。</p>
+      )}
       {!items.length && job.mode !== 'restore' && (
         <div className="empty">
           <ListChecks />
@@ -186,6 +283,19 @@ function Reports({ job }: { job: Job }) {
                 {group.checks.filter((c) => c.passed).length} / {group.checks.length} 通过
               </span>
             </h3>
+            {group.picture && (
+              <img
+                style={{ maxWidth: '100%', borderRadius: 8 }}
+                loading="lazy"
+                alt="当前候选的局部视觉证据"
+                src={'/api/runs/' + (restored?.id ?? job.id) + '/evidence/' + group.picture}
+              />
+            )}
+            {group.commit && (
+              <p>
+                Git {group.commit.slice(0, 10)} · 独立验收 {group.duration} 秒
+              </p>
+            )}
             {group.checks.map((c, i) => {
               const test = job.result.suite?.[i]
               return (
@@ -193,14 +303,14 @@ function Reports({ job }: { job: Job }) {
                   <summary>
                     {c.passed ? <Check className="pass" /> : <X className="bad" />}
                     {c.title}
-                    <small>{test?.width} px</small>
+                    <small>{test?.width ? test.width + ' px' : 'API / DB'}</small>
                     <ChevronDown />
                   </summary>
                   <div className="evidence">
                     <p>
                       步骤{' '}
                       {test?.steps
-                        .map((s) =>
+                        ?.map((s) =>
                           s.action === 'reload'
                             ? '刷新'
                             : (s.action === 'click' ? '点击 ' : '输入 ' + s.value + ' → ') + s.target,
@@ -209,6 +319,7 @@ function Reports({ job }: { job: Job }) {
                     </p>
                     <p>预期 {c.expected}</p>
                     <p>实测 {c.actual || '空内容'}</p>
+                    {c.visual && <p>局部视觉复核 {c.visual}</p>}
                   </div>
                 </details>
               )
@@ -227,7 +338,9 @@ function Code({
   before?: Snapshot
   selection: Target | null
 }) {
-  const [file, set] = useState('src/App.tsx')
+  const [file, set] = useState(
+    selection?.file || (snap.files['project.json'] ? 'frontend/src/App.tsx' : 'src/App.tsx'),
+  )
   const [diff, toggle] = useState(false)
   return (
     <div className="files">
@@ -258,9 +371,9 @@ function Code({
         <Suspense fallback={<div className="empty">正在加载代码查看器…</div>}>
           <Viewer
             file={file}
-            value={snap.files[file]}
+            value={snap.files[file] || ''}
             before={diff ? before?.files[file] : undefined}
-            line={file === 'src/App.tsx' ? selection?.line || 0 : 0}
+            line={file === selection?.file ? selection?.line || 0 : 0}
           />
         </Suspense>
       </div>
@@ -274,7 +387,7 @@ const tabs = [
 ]
 export function Workspace({ p, info }: { p: Detail; info: () => void }) {
   const { warn, navigate, projects, submit } = useApp()
-  const [tab, setTab] = useState(0)
+  const [chosenTab, setTab] = useState<number | null>(null)
   const [panel, open] = useState('')
   const [width, resize] = useState(35)
   const [snap, show] = useState<Snapshot>()
@@ -285,18 +398,26 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
   const [rules, setRules] = useState<string>()
   const [draft, write] = useState('')
   const [chat, toggle] = useState(true)
-  const number = history || p.version
+  const [followDraft, follow] = useState(false)
   const path = '/projects/' + p.id + '/versions/'
-  const job = history ? p.runs.find((r) => r.result.version === history)! : p.runs.at(-1)!
-  const draftRun =
-    !number && job?.result.draft && !['cancelled', 'superseded'].includes(job.status) ? job.id : null
+  const job = history
+    ? p.runs.find((r) => r.result.version === history)!
+    : p.runs.find((r) => r.id === p.active) || p.runs.at(-1)!
+  const readable = !['cancelled', 'superseded'].includes(job.status)
+  const sourceOnly = !p.version && readable && !job.result.draft && !!job.sourceRevision
+  const number = history || (sourceOnly ? -1 : followDraft && p.active && job.result.draft ? 0 : p.version)
+  const draftRun = number <= 0 && readable && (sourceOnly || job.result.draft) ? job.id : null
+  const revision = sourceOnly ? job.sourceRevision : draftRun ? job.result.draft : null
+  const tab = chosenTab ?? (sourceOnly ? 1 : 0)
   useEffect(() => {
     if (!number && !draftRun) {
       show(undefined)
       return
     }
     let stop = false
-    api<Snapshot>(draftRun ? '/runs/' + draftRun + '/draft' : path + number)
+    api<Snapshot>(
+      draftRun ? '/runs/' + draftRun + '/draft' + (sourceOnly ? '?source=true' : '') : path + number,
+    )
       .then((data) => {
         if (!stop) {
           show(data)
@@ -309,7 +430,10 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
     return () => {
       stop = true
     }
-  }, [number, path, draftRun, warn])
+  }, [number, path, draftRun, revision, warn, sourceOnly])
+  useEffect(() => {
+    if (!p.active) follow(false)
+  }, [p.active])
   useEffect(() => {
     if (tab !== 1 || number < 2) return
     let stopped = false
@@ -349,7 +473,7 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
           className="icon"
           title="项目规则"
           onClick={() => {
-            write(rules ?? snap?.files['AGENTS.md'] ?? '')
+            write((history ? undefined : rules) ?? snap?.files['AGENTS.md'] ?? '')
             open('rules')
           }}
         >
@@ -419,8 +543,21 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
               </button>
             ))}
             <span className="grow" />
+            {!history && working && !!p.version && job.result.draft && (
+              <button onClick={() => follow(!followDraft)}>
+                {followDraft ? '返回稳定版' : '查看候选'}
+              </button>
+            )}
             <span className="tag">
-              {history ? '历史版本' : p.version ? '已验收 V' + p.version : '尚未交付'}
+              {history
+                ? '历史版本'
+                : sourceOnly
+                  ? '开发草稿'
+                  : draftRun
+                    ? '未验收'
+                    : p.version
+                      ? '已验收 V' + p.version
+                      : '尚未交付'}
             </span>
           </div>
           {history > 0 && (
@@ -428,21 +565,23 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
               历史快照 · 使用空白数据<button onClick={() => view(0)}>返回当前版本</button>
             </div>
           )}
-          {snap && snap.number === number ? (
+          {snap && snap.number === number && (!sourceOnly || tab === 1) ? (
             <>
-              <div className={'surface ' + (tab ? 'off' : '')}>
-                <Preview
-                  key={number}
-                  snap={snap}
-                  pid={p.id}
-                  selection={selection}
-                  select={(t) => {
-                    select(t)
-                    if (t) toggle(true)
-                  }}
-                  setEdit={setEdit}
-                />
-              </div>
+              {!sourceOnly && (
+                <div className={'surface ' + (tab ? 'off' : '')}>
+                  <Preview
+                    key={number}
+                    snap={snap}
+                    pid={p.id}
+                    selection={selection}
+                    select={(t) => {
+                      select(t)
+                      if (t) toggle(true)
+                    }}
+                    setEdit={setEdit}
+                  />
+                </div>
+              )}
               {tab === 1 && <Code snap={snap} before={before} selection={selection} />}
             </>
           ) : (
@@ -533,15 +672,21 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
       )}
       {panel === 'rules' && (
         <Modal title="项目规则 · AGENTS.md" close={() => open('')}>
-          <p>随下一次开发需求提交。验收通过后和源码一起保存，项目规则不能变更工具权限。</p>
+          <p>
+            {history
+              ? '当前查看历史版本的项目规则。返回当前版本可编辑。'
+              : '随下一次开发需求提交。验收通过后和源码一起保存，项目规则不能变更工具权限。'}
+          </p>
           <textarea
             className="rules"
+            readOnly={!!history}
             maxLength={4600}
             value={draft}
             onChange={(e) => write(e.target.value)}
           />
           <button
             className="primary"
+            disabled={!!history}
             onClick={() => {
               setRules(draft)
               open('')

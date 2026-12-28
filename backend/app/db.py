@@ -72,13 +72,71 @@ class Version(Base):
     created: Mapped[float] = mapped_column(Float(53), default=time)
 
 
+class Ticket(Base):
+    __tablename__ = "tickets"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    goal: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(default=1)
+    run_id: Mapped[str] = mapped_column(String(32))
+
+
+class Input(Base):
+    __tablename__ = "operations"
+    owner: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
+    revision: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20))
+
+
+class Assignment(Base):
+    __tablename__ = "assignments"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    dispatch: Mapped[str] = mapped_column(String(90), primary_key=True)
+    actor: Mapped[str] = mapped_column(String(20))
+    execution: Mapped[str] = mapped_column(String(32), default=uid)
+    candidate: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(18), default="assigned")
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Candidate(Base):
+    __tablename__ = "candidates"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
+    commit: Mapped[str] = mapped_column(String(64))
+    manifest: Mapped[str] = mapped_column(String(64))
+    attempt: Mapped[int]
+    suite: Mapped[list] = mapped_column(JSON)
+
+
+class Instance(Base):
+    __tablename__ = "application_instances"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    data_ref: Mapped[str | None] = mapped_column(String(32))
+    vm: Mapped[str | None] = mapped_column(String(150))
+    artifact: Mapped[str | None] = mapped_column(String(32))
+    tables: Mapped[dict] = mapped_column(JSON, default=dict)
+    writes: Mapped[int] = mapped_column(default=0)
+    calls: Mapped[int] = mapped_column(default=0)
+    updated: Mapped[float] = mapped_column(Float(53), default=time)
+
+
+class Preferences(Base):
+    __tablename__ = "preferences"
+    owner: Mapped[str] = mapped_column(String(64), primary_key=True)
+    rules: Mapped[str] = mapped_column(Text)
+
+
 def database(config: Settings):
     config.data_dir.mkdir(exist_ok=True, parents=True)
     local = config.url.startswith("sqlite")
     eng = create_engine(
         config.url,
         pool_pre_ping=True,
-        connect_args={"check_same_thread": False, "timeout": 10}
+        connect_args={"check_same_thread": False, "timeout": 70}
         if local
         else {"prepare_threshold": None},
         pool_size=4,

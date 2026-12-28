@@ -43,7 +43,7 @@ class Code(BaseModel):
 
 
 class Action(BaseModel):
-    action: Literal["click", "fill", "reload"]
+    action: Literal["click", "fill", "reload", "select", "wait"]
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     value: str = Field(max_length=150)
 
@@ -51,7 +51,7 @@ class Action(BaseModel):
 class Case(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     width: int
-    steps: list[Action] = Field(max_length=6)
+    steps: list[Action] = Field(max_length=15)
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     expected: str = Field(min_length=1, max_length=96)
 
@@ -92,7 +92,7 @@ class Agents:
 
     def ask(self, contract, instructions, data):
         with self.lock:
-            if self.usage["calls"] >= 16 or self.usage["output_tokens"] >= 65000:
+            if self.usage["calls"] >= 28 or self.usage["output_tokens"] >= 78000:
                 raise ValueError("Model budget exceeded")
             self.usage["calls"] += 1
         model = self.config.openai_model
@@ -107,7 +107,7 @@ class Agents:
             ),
             input=json.dumps(data, ensure_ascii=False),
             text_format=contract,
-            max_output_tokens=14500 if contract == Code else 3000,
+            max_output_tokens=15500 if contract == Code or contract.__name__ == "Batch" else 3600,
         )
         if response.usage:
             with self.lock:
@@ -139,7 +139,7 @@ class Agents:
             Suite,
             "作为 QA，在看到实现前独立设计 2 至 4 个交互用例。每个用例从初始页面开始。"
             "width 只能为 390 或 1280，target 使用 data-test 属性值，预期为元素可见文本片段，click 的 value 置空。"
-            "严格按约定控件和值，验证用户操作导致的状态变化。持久化请求应包含输入、保存和 reload 后检查，reload 的 target 为 page。",
+            "严格按约定控件和值，验证用户操作导致的状态变化。持久化请求在保存后先用 wait 等待目标包含 value 文案，再 reload 并检查。reload 的 target 为 page。每条用例从独立数据开始。",
             request,
         )
 

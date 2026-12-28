@@ -7,6 +7,7 @@ certifi==2026.11.20
 click==8.5.1
 colorama==0.4.6 ; sys_platform == 'win32'
 distro==1.9.0
+dulwich==1.2.22
 fastapi==0.169.1
 greenlet==3.5.6 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'
 h11==0.16.0
@@ -39,6 +40,7 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 tzdata==2026.6 ; sys_platform == 'win32'
+urllib3==2.8.1
 uvicorn==0.58.0
 vercel-blob==0.6.6
 vercel-drives==0.3.0

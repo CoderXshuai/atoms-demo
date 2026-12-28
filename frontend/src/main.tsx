@@ -23,7 +23,7 @@ import {
   MousePointer2,
 } from 'lucide-react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { useApp, type Mode, type Target, type Settings } from './api'
+import { api, useApp, type Mode, type Target, type Settings } from './api'
 import { Workspace } from './workspace'
 import './style.css'
 
@@ -67,13 +67,27 @@ export function Modal({
   )
 }
 function Info({ settings, close }: { settings: Settings; close: () => void }) {
+  const [pref, change] = useState('')
+  const warn = useApp((s) => s.warn)
+  useEffect(() => {
+    api<{ rules: string }>('/preferences')
+      .then((x) => change(x.rules))
+      .catch((e) => warn(e.message))
+  }, [warn])
   return (
     <Modal close={close} title="运行环境">
       <p>测试空间按浏览器会话保存项目，清除 Cookie 后将无法找回。请勿输入密钥或真实个人数据。</p>
       {[
-        ['运行方式', settings.hosted ? '云端工作台 · 本机 Worker' : '本机工作台'],
-        ['模型服务', settings.ai ? (settings.hosted ? '由本机 Worker 提供' : '已配置') : '未配置'],
-        ['生成环境', settings.cloud ? 'Vercel Sandbox' : '仅运行本地示例'],
+        ['运行方式', settings.hosted ? '云端工作台' : '本机工作台'],
+        [
+          '模型服务',
+          settings.ai
+            ? settings.hosted && !settings.official
+              ? '由本机 Worker 提供'
+              : '已配置'
+            : '未配置',
+        ],
+        ['生成环境', settings.hosted ? 'Vercel Sandbox' : 'Linux 隔离环境'],
         ['工作台数据库', settings.database],
         [
           '测试限额',
@@ -88,7 +102,27 @@ function Info({ settings, close }: { settings: Settings; close: () => void }) {
           <strong>{value}</strong>
         </div>
       ))}
-      <p>支持 React 应用和单表数据管理。生成任务需要本机 Worker 在线。示例不调用模型。</p>
+      <p>支持 React、FastAPI 和 PostgreSQL。商品订单示例无需模型即可运行。</p>
+      <label>
+        个人开发偏好
+        <textarea
+          className="rules"
+          value={pref}
+          maxLength={1600}
+          onChange={(e) => change(e.target.value)}
+          placeholder="仅对当前访客生效，项目规则优先"
+        />
+      </label>
+      <button
+        className="text"
+        onClick={() =>
+          api('/preferences', { rules: pref }, 'PUT')
+            .then(close)
+            .catch((e) => warn(e.message))
+        }
+      >
+        保存偏好
+      </button>
     </Modal>
   )
 }
@@ -140,17 +174,25 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
   }, [initial])
   async function send() {
     if (!value.trim() || busy) return
+    if (
+      selection &&
+      (selection.count || 0) > 1 &&
+      !confirm('这处源码由 ' + selection.count + ' 个实例共享，确认修改全部实例？')
+    )
+      return
     try {
       await submit({
         text: value.trim(),
         mode,
         amend: !!active && amend,
-        selection: selection || undefined,
+        supplement: project?.runs.at(-1)?.status === 'clarify' && mode === 'build' && !active,
+        selection: selection ? { ...selection, all_instances: (selection.count || 0) > 1 } : undefined,
         rules,
         static:
           !!selection &&
-          /颜色|背景|字号|字体|文案|改成|边距/.test(value) &&
-          !/(逻辑|点击|功能|交互|保存|计算|操作)/.test(value),
+          ((value === initial && !!(selection.color || selection.font_size || selection.replacement)) ||
+            (/颜色|背景|字号|字体|文案|改成|边距/.test(value) &&
+              !/(逻辑|点击|功能|交互|保存|计算|操作)/.test(value))),
       })
       setValue('')
       setAmend(false)
@@ -167,6 +209,7 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
           <div className="pill">
             <MousePointer2 />
             {selection.label || selection.target}
+            {(selection.count || 0) > 1 && ' · 共享 ' + selection.count + ' 处'}
             <button onClick={clear} title="移除选中元素">
               <X />
             </button>
@@ -387,6 +430,19 @@ function Home({ info }: { info: () => void }) {
               </span>
             </button>
           )}
+          <button
+            className="text mt-5"
+            disabled={busy}
+            onClick={() =>
+              void submit({
+                mode: 'store',
+                text: '创建商品订单管理系统，验收商品、库存、销售额与订单取消。',
+              }).catch(() => {})
+            }
+          >
+            <LayoutGrid />
+            运行商品订单示例
+          </button>
           {projects.length > 0 && (
             <button className="text mt-5" onClick={demo}>
               <Plus />

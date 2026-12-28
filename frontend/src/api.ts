@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 
-export type Mode = 'build' | 'plan' | 'demo' | 'restore'
+export type Mode = 'build' | 'plan' | 'demo' | 'restore' | 'store'
 export type Project = { id: string; title: string; active: string | null; version: number; updated: number }
 export type Settings = {
+  official?: boolean
   cloud: boolean
   hosted: boolean
   ai: boolean
@@ -11,8 +12,21 @@ export type Settings = {
   daily: number
 }
 export type Notice = { seq: number; actor: string; kind: string; message: string; created: number }
-export type Check = { title: string; actual: string; expected: string; passed: boolean }
-export type Report = { attempt: number; checks: Check[] }
+export type Check = {
+  title: string
+  actual: string
+  expected: string
+  passed: boolean
+  category?: string
+  visual?: string
+}
+export type Report = {
+  picture?: string
+  attempt: number
+  checks: Check[]
+  commit?: string
+  duration?: number
+}
 export type Run = {
   id: string
   text: string
@@ -22,8 +36,16 @@ export type Run = {
   repairs: number
   mode: Mode
   base_version: number
+  sourceRevision?: number
   events: Notice[]
+  assignments?: { key: string; actor: string; status: string; execution: string; candidate?: string }[]
   result: {
+    sourceEvidence?: string
+    restoredFrom?: number
+    buildSeconds?: number
+    database?: { tables: string[]; elapsed: number; revision: number }
+    reproduction?: Check[]
+    inconclusive?: Check[]
     draft?: string
     usage?: { input_tokens: number; output_tokens: number; calls: number }
     plan?: { goal: string; tasks: string[]; acceptance: string[] }
@@ -35,10 +57,17 @@ export type Run = {
   }
 }
 export type Detail = Project & {
+  usage?: { calls: number; writes: number }
   runs: Run[]
   versions: { number: number; commit: string; created: number; run_id: string }[]
 }
 export type Target = {
+  file?: string
+  color?: string
+  replacement?: string
+  font_size?: number
+  count?: number
+  all_instances?: boolean
   version: number
   target: string
   label: string
@@ -51,11 +80,12 @@ export type Operation = {
   text: string
   rules?: string
   amend?: boolean
+  supplement?: boolean
   restore?: number
   selection?: Target
   static?: boolean
 }
-export type Snapshot = { number: number; html: string; files: Record<string, string> }
+export type Snapshot = { number: number; draft?: string; html: string; files: Record<string, string> }
 
 export const finalStates = [
   'delivered',
@@ -73,10 +103,12 @@ export const statusText: Record<string, string> = {
   running: '已领取',
   routing: '理解需求',
   planning: '规划中',
+  replanning: '调整实现方案',
   developing: '开发中',
   checking: '工程自检',
   reviewing: '补充测试',
   testing: '验收中',
+  confirming: '等待视觉确认',
   repairing: '自动修复',
   publishing: '保存版本',
   delivered: '已交付',
@@ -95,7 +127,7 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
       method: method || (body ? 'POST' : 'GET'),
       headers: { 'Content-Type': 'application/json', 'X-Atoms-Client': 'workbench' },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(32000),
+      signal: AbortSignal.timeout(path.endsWith('/invoke') ? 265000 : 32000),
     })
   const retryable = !body || !!(body as { request_id?: string }).request_id
   let res
@@ -178,7 +210,7 @@ export const useApp = create<State>((set, get) => ({
     try {
       const { id } = await api<{ id: string }>(
         project ? '/projects/' + project.id + '/operations' : '/projects',
-        { ...op, request_id: crypto.randomUUID() },
+        { ...op, request_id: crypto.randomUUID(), base_version: project?.version },
       )
       if (!project) await get().navigate(id)
       else await get().refresh(id)
@@ -191,7 +223,7 @@ export const useApp = create<State>((set, get) => ({
   },
   stop: async (id) => {
     try {
-      await api('/runs/' + id + '/cancel', {})
+      await api('/runs/' + id + '/cancel', { request_id: crypto.randomUUID() })
       if (get().project) await get().refresh(get().project!.id)
     } catch (e) {
       get().warn((e as Error).message)

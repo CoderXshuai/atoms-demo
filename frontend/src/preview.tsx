@@ -6,9 +6,43 @@ import { api, useApp, type Target, type Snapshot } from './api'
 const bridge = String.raw`<script>
 (()=>{
  let enabled=false,hover,picked,old
+ const pending=new Map()
+ const nonce='__PREVIEW_CHANNEL__'
+ if('__STUDIO__'==='yes'){
+   // Concurrent reads from a render share a single database checkpoint.
+   const reads=new Map()
+   function dispatch(message){
+    if(message.method!=='GET'){parent.postMessage(message,'*');return}
+    const key=message.token||''
+    if(!reads.has(key)){
+     reads.set(key,[])
+     queueMicrotask(()=>{
+       const list=reads.get(key)
+       reads.delete(key)
+       while(list.length){
+        const group=list.splice(0,5)
+        parent.postMessage({...group[0],batch:group.slice(1).map(r=>({id:r.id,path:r.path}))},'*')
+       }
+     })
+    }
+    reads.get(key).push(message)
+   }
+   window.fetch=async(input,init={})=>{
+    if(typeof input!=='string'||!input.startsWith('/api/'))throw Error('只支持当前项目的 /api/ 请求')
+    const id=crypto.randomUUID()
+    const token=new Headers(init.headers).get('Authorization')?.replace(/^Bearer /,'')
+    const body=init.body?JSON.parse(init.body):null
+    return new Promise((resolve,reject)=>{
+     const tid=setTimeout(()=>{pending.delete(id);reject(Error('服务启动超时'))},270000)
+     pending.set(id,data=>{clearTimeout(tid);resolve(new Response(data.code===204?null:JSON.stringify(data.data),{status:data.code,headers:{'Content-Type':'application/json'}}))})
+     dispatch({type:'atoms:invoke',nonce,id,path:input.slice(5),method:init.method||'GET',body,token})
+    })
+   }
+ }
  function clear(){if(hover)hover.style.outline=old||'';hover=null}
  addEventListener('message',e=>{
    if(e.source!==parent || !e.data) return
+   if(e.data.nonce===nonce&&e.data.type==='atoms:http'){pending.get(e.data.id)?.(e.data);pending.delete(e.data.id)}
    if(e.data.type==='atoms:pick'){enabled=!!e.data.enabled;clear()}
    if(e.data.type==='atoms:tint'&&picked&&/^#[a-f0-9]{6}$/i.test(e.data.color))picked.style.color=e.data.color
  })
@@ -23,7 +57,8 @@ const bridge = String.raw`<script>
    if(!el)return
    picked=el
    const tag=el.tagName.toLowerCase()
-   parent.postMessage({type:'atoms:target',tag,target:(el.getAttribute('data-test')||el.id||el.getAttribute('class')||tag).slice(0,90),
+   const count=[...document.querySelectorAll('[data-atom-line]')].filter(x=>x.dataset.atomLine===el.dataset.atomLine&&x.dataset.atomCol===el.dataset.atomCol&&x.dataset.atomFile===el.dataset.atomFile).length
+   parent.postMessage({type:'atoms:target',nonce,count:count||1,file:el.dataset.atomFile,tag,target:(el.getAttribute('data-test')||el.id||el.getAttribute('class')||tag).slice(0,90),
      label:(el.innerText||el.getAttribute('aria-label')||tag).trim().slice(0,140),line:Number(el.dataset.atomLine||0),col:Number(el.dataset.atomCol||0)},'*')
  },true)
 })()
@@ -49,7 +84,18 @@ export function Preview({
   const [reload, refresh] = useState(0)
   const [full, fullscreen] = useState(false)
   const [color, tint] = useState('#6056eb')
-  const doc = useMemo(() => snap.html.replace('</head>', bridge + '</head>'), [snap.html])
+  const studio = !!snap.files['project.json']
+  const nonce = useMemo(() => snap.number + '-' + reload + '-' + crypto.randomUUID(), [snap.number, reload])
+  const doc = useMemo(
+    () =>
+      snap.html.replace(
+        '</head>',
+        () =>
+          bridge.replace('__PREVIEW_CHANNEL__', nonce).replace('__STUDIO__', studio ? 'yes' : 'no') +
+          '</head>',
+      ),
+    [snap.html, nonce, studio],
+  )
   const warn = useApp((s) => s.warn)
   function reset() {
     refresh((i) => i + 1)
@@ -68,7 +114,55 @@ export function Preview({
       const target = frame.current?.contentWindow
       if (!target || event.source !== target || event.origin !== 'null' || !event.data) return
       const data = event.data
+      if (
+        data.type === 'atoms:invoke' &&
+        studio &&
+        data.nonce === nonce &&
+        typeof data.id === 'string' &&
+        data.id.length <= 45
+      ) {
+        const { path, method, body, token, id } = data
+        const batch: { id: string; path: string }[] =
+          method === 'GET' && Array.isArray(data.batch) ? data.batch.slice(0, 4) : []
+        const reply = { nonce, id, type: 'atoms:http' }
+        try {
+          const response = await api<{
+            code: number
+            data: unknown
+            reads?: { code: number; data: unknown }[]
+          }>('/projects/' + pid + '/versions/' + snap.number + '/invoke', {
+            path,
+            method,
+            body,
+            token,
+            draft: snap.draft,
+            reads: batch.map((item) => item.path),
+          })
+          target.postMessage({ ...reply, code: response.code, data: response.data }, '*')
+          batch.forEach((item, i) =>
+            target.postMessage(
+              {
+                ...reply,
+                id: item.id,
+                code: response.reads?.[i]?.code || 503,
+                data: response.reads?.[i]?.data,
+              },
+              '*',
+            ),
+          )
+        } catch (error) {
+          target.postMessage({ ...reply, code: 503, data: { detail: (error as Error).message } }, '*')
+          batch.forEach((item) =>
+            target.postMessage(
+              { ...reply, id: item.id, code: 503, data: { detail: '读取失败，请重试' } },
+              '*',
+            ),
+          )
+        }
+        return
+      }
       if (data.type === 'atoms:target' && pick) {
+        if (data.nonce !== nonce) return
         if (
           typeof data.target !== 'string' ||
           typeof data.tag !== 'string' ||
@@ -76,9 +170,16 @@ export function Preview({
           !Number.isInteger(data.line)
         )
           return
-        const line =
-          data.line > 0 && data.line <= snap.files['src/App.tsx'].split('\n').length ? data.line : 0
+        const file = studio ? 'frontend/' + data.file : 'src/App.tsx'
+        const line = data.line > 0 && data.line <= snap.files[file]?.split('\n').length ? data.line : 0
+        if (studio && !line) {
+          warn('请重新选择有源码标记的元素')
+          return
+        }
         select({
+          file,
+          count: data.count,
+          all_instances: false,
           target: data.target.slice(0, 90),
           tag: data.tag.slice(0, 24),
           label: data.label.slice(0, 140),
@@ -116,7 +217,7 @@ export function Preview({
       window.removeEventListener('message', receive)
       window.removeEventListener('keydown', onKey)
     }
-  }, [pick, select, pid, snap, warn])
+  }, [pick, select, pid, snap, warn, nonce, studio])
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ type: 'atoms:pick', enabled: pick }, '*')
   }, [pick])
@@ -180,7 +281,38 @@ export function Preview({
                 )
               }}
             />
-            <button onClick={() => setEdit('把选中元素的文字颜色改为 ' + color + '，保留原有内容和交互。')}>
+            {studio && (
+              <>
+                <button
+                  onClick={() => {
+                    const size = Number(prompt('字号（9–120 px）', '24'))
+                    if (Number.isInteger(size) && size >= 9 && size <= 120) {
+                      select({ ...selection, font_size: size, replacement: undefined, color: undefined })
+                      setEdit('把选中元素的字号改为 ' + size + ' px。')
+                    }
+                  }}
+                >
+                  字号
+                </button>
+                <button
+                  onClick={() => {
+                    const replacement = prompt('替换静态文本，动态计算内容受保护', selection.label)?.trim()
+                    if (replacement) {
+                      select({ ...selection, replacement, font_size: undefined, color: undefined })
+                      setEdit('把选中元素的文案改为「' + replacement + '」。')
+                    }
+                  }}
+                >
+                  文案
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => {
+                select({ ...selection, color, font_size: undefined, replacement: undefined })
+                setEdit('把选中元素的文字颜色改为 ' + color + '，保留原有内容和交互。')
+              }}
+            >
               <Check />
               写入需求
             </button>

@@ -14,9 +14,7 @@
 **/test-results/
 frontend/dist/
 backend/tests/
-backend/checks/
-template/
-README.md
+/README.md
 work/
 *.key
 *.pem

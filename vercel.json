@@ -5,14 +5,24 @@
   "installCommand": "npm --prefix frontend ci --no-audit --no-fund",
   "outputDirectory": "frontend/dist",
   "functions": {
+    "api/jobs.py": {
+      "includeFiles": "{backend/app/**,backend/alembic.ini,backend/migrations/**,backend/checks/**,studio/**,template/**}",
+      "maxDuration": 300,
+      "regions":["iad1"],
+      "triggers":[{"type":"queue/v2beta","topic":"atoms-stages","retryAfterSeconds":30,"maxDeliveries":12,"maxConcurrency":2}]
+    },
     "api/index.py": {
-      "includeFiles": "backend/{app/**,alembic.ini,migrations/**}",
-      "maxDuration": 100,
+      "includeFiles": "{backend/app/**,backend/alembic.ini,backend/migrations/**,backend/checks/**,studio/**,template/**}",
+      "maxDuration": 300,
       "regions":["sin1"]
     }
   },
   "rewrites": [
-    {"source":"/api/(.*)", "destination":"/api/index.py"},
+    {"source":"/api/projects/:path*", "destination":"/api/index.py"},
+    {"source":"/api/runs/:path*", "destination":"/api/index.py"},
+    {"source":"/api/internal/:path*", "destination":"/api/index.py"},
+    {"source":"/api/session", "destination":"/api/index.py"},
+    {"source":"/api/preferences", "destination":"/api/index.py"},
     {"source":"/p/:id","destination":"/index.html"}
   ],
   "headers": [

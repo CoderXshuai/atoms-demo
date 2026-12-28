@@ -1,5 +1,6 @@
 """Transactional operations shared by the local worker and the HTTPS worker transport."""
 
+import os
 from time import time
 
 from sqlalchemy import or_, select, update
@@ -31,7 +32,21 @@ def record(db, r, actor, kind, message):
     db.add(Progress(run_id=r.id, seq=r.seq, actor=actor, kind=kind, message=message[:3800]))
 
 
-def release(db, p, r, status):
+def enqueue_run(run, deployment):
+    # Legacy consumers select any "queued" row, including on delayed wakeups.
+    run.scope = (
+        {**run.scope, "_deployment": deployment}
+        if deployment
+        else {k: v for k, v in run.scope.items() if k != "_deployment"}
+    )
+    run.status = "cloud_queued" if deployment else "queued"
+
+
+def public_status(status):
+    return "queued" if status == "cloud_queued" else status
+
+
+def release(db, p, r, status, *, deployment=None):
     r.lease = None
     r.expiry = 0
     r.status = status
@@ -41,7 +56,7 @@ def release(db, p, r, status):
             select(Run).where(Run.project_id == p.id, Run.status == "waiting").order_by(Run.created)
         )
         if next_job:
-            next_job.status = "queued"
+            enqueue_run(next_job, deployment or r.scope.get("_deployment"))
             next_job.base_version = p.version
             p.active = next_job.id
     p.updated = time()
@@ -57,11 +72,19 @@ class Journal:
     def __init__(self, sessions, config):
         self.sessions = sessions
         self.config = config
+        self.deployment = os.getenv("VERCEL_DEPLOYMENT_ID") if config.hosted and config.ai else None
+
+    def ready(self, *, reclaim_before=None):
+        cond = Run.status == ("cloud_queued" if self.deployment else "queued")
+        if reclaim_before is not None:
+            cond = or_(cond, Run.lease.is_not(None) & (Run.expiry < reclaim_before))
+        # Match the Vercel push subscription even when two releases share PostgreSQL.
+        return cond & (Run.scope["_deployment"].as_string() == self.deployment)
 
     def claim(self, source=None):
         with self.sessions.begin() as db:
             at = time()
-            cond = or_(Run.status == "queued", (Run.lease.is_not(None) & (Run.expiry < at)))
+            cond = self.ready(reclaim_before=at)
             # A failed static edit needs model tools for the repair and its replay.
             requires_repair = or_(
                 Run.repairs > 0, Run.result["_phase"].as_string().is_not_distinct_from("repair")
@@ -390,7 +413,7 @@ class Journal:
             elif status in TERMINAL:
                 release(db, p, r, status)
             elif pause:
-                r.status = "queued"
+                enqueue_run(r, self.deployment)
                 r.lease = None
                 r.expiry = 0
             elif status:

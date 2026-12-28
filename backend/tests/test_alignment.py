@@ -134,3 +134,55 @@ import './Panel'
         name,
         ["@testing-library/jest-dom", "@testing-library/user-event", "jsdom"],
     )
+
+
+def test_cloud_queue_respects_deployment_across_checkpoints_and_recovery(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.db import Run, uid
+    from app.journal import Journal
+    from app.main import create_app
+
+    code = uid()
+    app = create_app(
+        Settings(
+            _env_file=None,
+            hosted=False,
+            data_dir=tmp_path,
+            database_url="",
+            secure_cookie=False,
+            demo_access_key=code,
+        ),
+        start_worker=False,
+    )
+    current = app.state.journal
+    cloud = SimpleNamespace(hosted=True, ai=True)
+    monkeypatch.setenv("VERCEL_DEPLOYMENT_ID", "old")
+    prior = Journal(current.sessions, cloud)
+    monkeypatch.setenv("VERCEL_DEPLOYMENT_ID", "new")
+    current.deployment = Journal(current.sessions, cloud).deployment
+    with TestClient(
+        app, headers={"X-Atoms-Client": "workbench", "Authorization": "Bearer " + code}
+    ) as c:
+        c.get("/api/session")
+        res = c.post("/api/projects", json={"mode": "store", "text": "样例", "request_id": uid()})
+        res.raise_for_status()
+        pid, rid = res.json()["id"], res.json()["run"]
+        assert c.get(f"/api/projects/{pid}").json()["runs"][-1]["status"] == "queued"
+        assert prior.claim() is None
+        job = current.claim()
+        assert job["id"] == rid
+        current.update(
+            job, seq=job["seq"] + 1, actor="ER", kind="task", message="checkpoint", pause=True
+        )
+        with current.sessions() as db:
+            assert db.get(Run, rid).status != "queued"
+        assert prior.claim() is None
+        fresh = current.claim()
+        with current.sessions.begin() as db:
+            db.get(Run, rid).expiry = 1
+        assert prior.claim() is None
+        assert current.claim()["lease"] != fresh["lease"]

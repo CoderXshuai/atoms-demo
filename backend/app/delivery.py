@@ -21,7 +21,7 @@ def diagnostic(journal, exc):
     )
     with journal.sessions.begin() as db:
         r = db.scalar(
-            select(Run).filter_by(status="queued").order_by(Run.created).limit(1).with_for_update()
+            select(Run).where(journal.ready()).order_by(Run.created).limit(1).with_for_update()
         )
         if r and r.seq < 90:
             record(
@@ -89,7 +89,7 @@ def advance_one(journal):
     Flow(config, journal, job).run()
     with journal.sessions() as db:
         row = db.get(Run, job["id"])
-        again = db.scalar(select(Run.id).filter_by(status="queued").limit(1))
+        again = db.scalar(select(Run.id).where(journal.ready()).limit(1))
         if row.lease:
             send("atoms-stages", delay=max(10, int(row.expiry - time.time() + 8)))
     if again:

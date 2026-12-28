@@ -36,7 +36,7 @@ from .db import (
     uid,
 )
 from .instances import RequestBody, invoke
-from .journal import TERMINAL, Journal, Stale, record, release
+from .journal import TERMINAL, Journal, Stale, enqueue_run, public_status, record, release
 
 log = logging.getLogger("atoms")
 KEY = "atoms_session"
@@ -290,7 +290,7 @@ def create_app(config=None, *, start_worker=True):
             ticket=r.ticket,
             mode=r.mode,
             text=r.text,
-            status=r.status,
+            status=public_status(r.status),
             repairs=r.repairs,
             sourceRevision=r.result.get("_step") if r.result.get("_work") else None,
             result={k: v for k, v in r.result.items() if not k.startswith("_")},
@@ -465,7 +465,7 @@ def create_app(config=None, *, start_worker=True):
             last.result = {
                 k: v for k, v in last.result.items() if k in ("usage", "_route", "reproduction")
             }
-            last.status = "queued"
+            enqueue_run(last, journal.deployment)
             p.active = last.id
             record(db, last, "system", "resumed", "已收到补充信息，继续原任务。")
             db.add(
@@ -527,7 +527,7 @@ def create_app(config=None, *, start_worker=True):
             text=prompt,
             scope=scope,
             mode=op.mode,
-            status="waiting" if p.active else "queued",
+            status="waiting",
             base_version=p.version,
             seq=0,
         )
@@ -638,6 +638,8 @@ def create_app(config=None, *, start_worker=True):
                 # No valid design was returned before interruption. Ask QA alongside ER.
                 r.result.pop("_design", None)
             r.result.update(resumedFrom=old.id, _stage_step=0)
+        if not p.active:
+            enqueue_run(r, journal.deployment)
         db.add(r)
         db.flush()
         t = db.get(Ticket, ticket)
@@ -775,10 +777,10 @@ def create_app(config=None, *, start_worker=True):
                 r.result = {**r.result, "confirmed": body.approve}
                 if body.approve:
                     record(db, r, "system", "approved", "用户确认当前候选视觉效果。")
-                    r.status = "queued"
+                    enqueue_run(r, journal.deployment)
                 else:
                     record(db, r, "system", "declined", "用户未采纳此候选，保留稳定版。")
-                    release(db, p, r, "cancelled")
+                    release(db, p, r, "cancelled", deployment=journal.deployment)
                 result = receipt(r, body.request_id)
         schedule(bg)
         return result
@@ -809,7 +811,7 @@ def create_app(config=None, *, start_worker=True):
                 )
             if r.status not in TERMINAL:
                 record(db, r, "system", "cancelled", "已停止，未采纳本轮结果。")
-                release(db, p, r, "cancelled")
+                release(db, p, r, "cancelled", deployment=journal.deployment)
         schedule(bg)
         return {"ok": True}
 
@@ -820,7 +822,7 @@ def create_app(config=None, *, start_worker=True):
                 r = db.get(Run, rid)
                 if not r or r.owner != owner:
                     raise HTTPException(404, "找不到任务。")
-                return r.status, events(db, rid, cursor)
+                return public_status(r.status), events(db, rid, cursor)
 
         initial = await asyncio.to_thread(read, after)
 

@@ -36,21 +36,32 @@
 
 ## Vercel
 
-静态工作台由 Vite 构建。`api/index.py` 直接托管 FastAPI 服务。`api/jobs.py` 接受 Vercel Queues 触发器并校验签名。Neon 保存平台状态，私有 Blob 保存 Git Bundle、源码、预览和按项目隔离的 PostgreSQL 快照。生成的代码运行于 Vercel Sandbox 内。服务端把受限请求转到生成的 FastAPI，不向预览提供工作台凭据。
+[正式工作台](https://atoms-demo-rho.vercel.app/) 已启用服务端官方模型。关闭本机 Worker 后，新对话完整经过开发、独立验收、自动返修和发布。复测步骤、运行证据与限制见[云端交付记录](CLOUD.md)。
 
-1. 链接 Vercel 项目，配置加密的 `DATABASE_URL`、私有 Blob 和随机 `WORKER_SECRET`。工作台与本机模型代理使用同一个 Worker 凭据签名。将本机 `WORKER_URL` 设为准确的工作台 HTTPS 源地址。在需要由本机调用 Sandbox 时通过 Vercel CLI 获取开发 OIDC，保留被 Git 排除的 `.vercel/project.json` 与 `.env.local`。
-2. `ops/deploy.ps1` 使用 Git 跟踪清单构建独立的发布目录。仅加入列明的前端、API、迁移、运行环境文件和参考工程。新增文件须先加入 Git。在发布后通过已认证的内部入口执行平台迁移。
-3. 云端未设置模型密钥时，内置样例、静态点选、历史恢复、预览和导出由云端独立执行。需要模型的请求通过 `atoms-ready` 唤醒本机代理。代理仅主动发起 HTTPS 请求，使用本机模型服务及云端沙箱，关闭后模型请求等待。
-4. 云端配置 `OPENAI_API_KEY` 并重新部署后，`atoms-stages` 消费者接管包含模型的执行步骤，本机代理停止认领。官方接口使用默认地址，可用 `OPENAI_MODEL` 与 `ROUTER_MODEL` 调整角色模型。凭据只保存在服务端环境中。切换前保留 `WORKER_SECRET`，它也用于队列消息签名。
+### 正式站配置与发布
+
+1. 在目标 Vercel 项目核对团队、发布身份和 Git 作者。仓库的 `ops/deploy.ps1` 会在 Hobby 环境检查当前提交作者邮箱是否匹配项目所有者。它只从已提交的 HEAD 取构建清单。发布前核对访问控制代码、服务端配置、前端和迁移均在将要发布的提交内。
+2. PostgreSQL 连接写入服务端 `DATABASE_URL`，配置私有 Blob、Vercel Sandbox 访问和随机的 `WORKER_SECRET`。保留该凭据供队列签名与内部维护使用，关闭本机代理不需要删除它。正式站的体验码与模型凭据分开配置。
+3. 在 Production 的服务端敏感变量中设置独立的 `OPENAI_API_KEY`。使用官方地址时不设置本机的 `OPENAI_API_BASE`。本次使用 `ROUTER_MODEL=gpt-5.4-mini` 和 `OPENAI_MODEL=gpt-5.4`。在服务端环境中轮换密钥后重新部署，不要把密钥写进前端构建变量、命令行参数、仓库或项目规则。
+4. 发布后确认工作台域名已指向目标构建。如需应用平台迁移，在受信任的维护环境配置与正式站匹配的 `WORKER_SECRET` 及准确的 HTTPS `WORKER_URL`，从仓库根目录执行下面的命令。`--init` 仅向目标服务请求迁移，完成后退出。
 
 ```powershell
 .\ops\deploy.ps1
 Push-Location backend
-.\.venv\Scripts\python.exe -m app.worker --init
-Pop-Location
-.\ops\start.ps1 -CloudWorker
+try {
+    .\.venv\Scripts\python.exe -m app.worker --init
+} finally {
+    Pop-Location
+}
 .\ops\stop.ps1 -CloudWorker
 ```
+
+### 如何确认云端已接管
+
+- Vite 提供工作台。Vercel 的 `api/index.py` 运行 Python FastAPI，`api/jobs.py` 校验队列消息并推进后台步骤。Neon 保存平台状态，私有 Blob 保存 Git Bundle、源码、预览和业务库快照。生成的 React、FastAPI 及其测试在 Vercel Sandbox 执行。
+- 读取 `GET /api/session`，确认 `hosted` 与 `official` 均为真。后者表明运行配置已启用模型。另需用全新自然语言任务验证真实调用、队列推进及发布。可在 Vercel 日志核对后台请求的服务域名和状态码，无需记录请求体、响应内容或认证头。
+- `atoms-stages` 消费者按数据库状态领取步骤。云端模型可用时，本机代理的认领接口返回空。跨部署排查时先核对任务对应的部署、最近事件与租约。不要手动改库把旧部署的任务转给新部署。
+- 本机代理仅用于未配置云端模型的环境。此时模型任务可通过 `atoms-ready` 唤醒经授权的本机代理，关闭代理后需模型的任务会等待。只有选择这种方式才需要本机的模型配置、Sandbox 访问凭据和 `.\ops\start.ps1 -CloudWorker`。本机工作台的 `-Local` 与代理的 `-CloudWorker` 分开控制。
 
 ## 执行与恢复
 

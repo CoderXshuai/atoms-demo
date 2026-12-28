@@ -92,7 +92,29 @@ function RunActions({ job, project }: { job: Job; project: Detail }) {
   return null
 }
 
-function Feed({ p }: { p: Detail }) {
+function conversationTurns(runs: Job[]) {
+  const turns: Job[][] = []
+  for (const run of runs) {
+    const group = turns.at(-1)
+    const previous = group?.at(-1)
+    if (
+      group &&
+      previous &&
+      previous.ticket === run.ticket &&
+      previous.text === run.text &&
+      previous.mode === run.mode &&
+      previous.base_version === run.base_version &&
+      ['failed', 'blocked', 'cancelled'].includes(previous.status)
+    ) {
+      group.push(run)
+    } else {
+      turns.push([run])
+    }
+  }
+  return turns
+}
+
+function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
   const refresh = useApp((s) => s.refresh)
   const active = p.runs.find((r) => r.id === p.active)
   const activeId = active?.id
@@ -135,11 +157,35 @@ function Feed({ p }: { p: Detail }) {
   }, [p.runs.length, active?.events.length])
   return (
     <div className="feed" ref={ref}>
-      {p.runs.map((r) => {
+      {turns.map((group) => {
+        const r = group.at(-1)!
         const entries = r.events.filter((e) => ['Leader', 'QA', 'ER'].includes(e.actor))
         return (
           <div className="turn" key={r.id}>
             <div className="bubble">{r.text}</div>
+            {group.length > 1 && (
+              <details className="role">
+                <summary>
+                  <Clock3 />
+                  此前 {group.length - 1} 次执行记录
+                  <ChevronDown />
+                </summary>
+                {group.slice(0, -1).map((old, i) => (
+                  <details key={old.id} className="entry">
+                    <summary>
+                      第 {i + 1} 次 · {statusText[old.status]}
+                      <ChevronDown />
+                    </summary>
+                    {old.events.map((e) => (
+                      <p key={e.seq}>
+                        <b>{e.actor}</b> · {e.message}
+                      </p>
+                    ))}
+                    {old.result.error && <p>{old.result.error}</p>}
+                  </details>
+                ))}
+              </details>
+            )}
             {['Leader', 'ER', 'QA'].map((actor) => {
               const items = entries.filter((e) => e.actor === actor)
               if (!items.length) return null
@@ -611,6 +657,7 @@ const tabs = [
 ]
 export function Workspace({ p, info }: { p: Detail; info: () => void }) {
   const { warn, navigate, projects, submit } = useApp()
+  const turns = conversationTurns(p.runs)
   const [chosenTab, setTab] = useState<number | null>(null)
   const [panel, open] = useState('')
   const [width, resize] = useState(35)
@@ -737,9 +784,9 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
           <div className="pane-head">
             <span className={'dot ' + (working ? 'live' : '')} />
             {working ? '协作中' : '项目对话'}
-            <small>{p.runs.length} 轮</small>
+            <small>{turns.length} 轮</small>
           </div>
-          <Feed p={p} />
+          <Feed p={p} turns={turns} />
           <div className="bottom">
             {last.status === 'planned' && !working && (
               <button

@@ -17,7 +17,39 @@ const browser = await chromium.launch({
   headless: true,
 })
 const rows = []
+// Match a whole table without concatenating unrelated rows.
+function tableSpec(value) {
+  if (value.startsWith('TABLE:')) {
+    const rows = JSON.parse(value.slice(6))
+    if (
+      Array.isArray(rows) &&
+      rows.length > 0 &&
+      rows.length <= 12 &&
+      rows.every((r) => Array.isArray(r) && r.length > 0 && r.every((s) => typeof s === 'string'))
+    )
+      return rows
+    throw Error('Invalid TABLE assertion')
+  }
+  const match = /^仅([一二两三四五六七八九1-9])行[；，](.+)$/.exec(value)
+  if (!match) return
+  const count = (s) => Number(s) || '零一二三四五六七八九'.indexOf(s.replace('两', '二'))
+  const parts = match[2].split(/[；，]/)
+  if (parts.length !== count(match[1])) return
+  const rows = []
+  for (const [i, part] of parts.entries()) {
+    const row =
+      /^(?:(首|次|第[一二三四五六七八九1-9])行)?([一二两三四五六七八九1-9])列为((?:“[^“”]+”)+)$/.exec(part)
+    if (!row) return
+    const order = row[1]
+    if (order && (order === '首' ? 1 : order === '次' ? 2 : count(order.slice(1))) !== i + 1) return
+    const cells = [...row[3].matchAll(/“([^”]+)”/g)].map((m) => m[1].trim())
+    if (cells.length !== count(row[2])) return
+    rows.push(cells)
+  }
+  return rows
+}
 function compare(c, actual) {
+  if (c.tableSpec) return JSON.stringify(c.tableSpec) === actual
   if (!c.contains) return actual === c.expected
   // Compare explicit table columns as one contiguous row. Never join different rows.
   if (c.expected.includes('｜') && actual.includes('\t')) {
@@ -206,7 +238,9 @@ try {
             const visible = await el.evaluateAll((nodes) =>
               nodes
                 .filter((n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-                .map((n) => n.innerText),
+                .map((n) =>
+                  n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
+                ),
             )
             matched = visible.some(
               (text) => !s.value || compare({ contains: true, expected: s.value }, text),
@@ -217,10 +251,11 @@ try {
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
         } else throw Error('Unsupported action')
       }
+      if (c.contains && !c.property) c.tableSpec = tableSpec(c.expected)
       const targets = c.selector ? page.locator(c.selector).first() : find(c.target)
       // A text assertion can refer to one row in a repeated list. Keep actions
       // and property checks strict, and never concatenate text across rows.
-      const anyRow = c.contains && !c.property && !c.selector
+      const anyRow = c.contains && !c.property && !c.selector && !c.tableSpec
       let el = anyRow ? targets.first() : targets
       await el.waitFor({ state: 'visible' })
       if (anyRow) {
@@ -256,7 +291,22 @@ try {
       for (let i = 0; i < 28; i++) {
         actual = c.property
           ? await el.evaluate((n, p) => getComputedStyle(n).getPropertyValue(p), c.property)
-          : (await el.innerText()).trim()
+          : c.tableSpec
+            ? await el.evaluate((node) => {
+                const tables = node.matches('table') ? [node] : Array.from(node.querySelectorAll('table'))
+                if (tables.length !== 1) return 'Expected one table'
+                const visible = (n) =>
+                  n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+                return JSON.stringify(
+                  [...tables[0].tBodies]
+                    .flatMap((b) => [...b.rows])
+                    .filter(visible)
+                    .map((r) => [...r.cells].map((cell) => (visible(cell) ? cell.innerText.trim() : null))),
+                )
+              })
+            : await el.evaluate((n) =>
+                n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText.trim(),
+              )
         if (compare(c, actual)) break
         await page.waitForTimeout(100)
       }

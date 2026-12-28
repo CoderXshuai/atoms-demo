@@ -113,3 +113,31 @@ def test_immutable_visual_edit(tmp_path):
     selection.update(replacement=None, font_size=31)
     result = execute(cfg, files, "style", target=selection, prompt="")
     assert "fontSize:31" in result["source"] and "{12*2}" in result["source"]
+
+
+def test_visible_cells_and_order_are_asserted_in_a_real_browser(tmp_path):
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<div id="root"><input data-test="quantity" value="12"><table data-test="history">
+        <thead><tr><th>Name</th><th>Rate</th></tr></thead>
+        <tbody><tr><td>A</td><td>12.00</td></tr><tr><td>B</td><td>24.00</td></tr></tbody>
+    </table></div>"""
+    rows = [
+        'TABLE:[["A","12.00"],["B","24.00"]]',
+        "仅两行；首行两列为“A”“12.00”，次行两列为“B”“24.00”",
+        'TABLE:[["B","24.00"],["A","12.00"]]',
+        'TABLE:[["A","12.00"]]',
+        'TABLE:[["A","2.00"],["B","24.00"]]',
+    ]
+    cases = [
+        dict(
+            title=str(n),
+            steps=[dict(action="wait", target="quantity", value="12")],
+            target="history",
+            contains=True,
+            expected=t,
+            width=1280,
+        )
+        for n, t in enumerate(rows)
+    ]
+    result = execute(cfg, assemble([]), "qa", html=html, cases=cases)
+    assert [r["passed"] for r in result["checks"]] == [True, True, False, False, False]

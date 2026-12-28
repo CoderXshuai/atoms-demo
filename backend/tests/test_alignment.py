@@ -186,3 +186,26 @@ def test_cloud_queue_respects_deployment_across_checkpoints_and_recovery(tmp_pat
             db.get(Run, rid).expiry = 1
         assert prior.claim() is None
         assert current.claim()["lease"] != fresh["lease"]
+
+
+def test_dom_matchers_respect_existing_template_and_explicit_versions(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import executor, packages
+    from app.workspace import base
+
+    packages_seen = []
+
+    def resolve(_, locks, kind, name):
+        packages_seen.append(name)
+        return locks
+
+    monkeypatch.setattr(executor, "resolve", resolve)
+    project = base()
+    cfg = SimpleNamespace(hosted=True)
+    package = "@testing-library/jest-dom"
+    packages.add(project, "npm", package, cfg)
+    packages.add(project, "npm", package + "@6.9.0", cfg)
+    project["frontend/package.json"] = '{"devDependencies":{"vitest":"5.0.0"}}'
+    packages.add(project, "npm", package, cfg)
+    assert packages_seen == [package + "@6.9.1", package + "@6.9.0", package]

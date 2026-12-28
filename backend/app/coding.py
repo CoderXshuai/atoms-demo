@@ -19,6 +19,9 @@ TEST_ENVIRONMENT = (
     "并在相应测试文件首行写 // @vitest-environment jsdom。"
     "工程自检优先覆盖接口和纯逻辑，浏览器端到端交给 QA。使用 jest-dom 断言需要安装 @testing-library/jest-dom 并导入 @testing-library/jest-dom/vitest。"
     "引入测试库须先用 npm 补齐所有直接依赖。用 Testing Library 时显式 afterEach(cleanup)，避免用例间残留 DOM。"
+    "平台会为模板的 Vitest 3.2.6 解析匹配的 @testing-library/jest-dom@6.9.1。npm 每次只填一个包名，禁止填目录或多个包。"
+    "getByTestId 默认读取 data-testid；项目使用 data-test 时请用 configure({testIdAttribute:'data-test'})。"
+    "结果和列表可能显示同一值，按目标容器分别验证。vi.mock 引用的共享变量用 vi.hoisted 初始化。"
     "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
     "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
 )
@@ -354,7 +357,7 @@ def edit(roles, request, files, old, previous, check):
         "迁移仅允许新增表、带默认值的新列、兼容的索引。不准修改旧字段、清理已有数据或移除约束。看过的迁移修订号不必反复读取。"
         "read/search/diff 查看上下文，write 覆盖，patch 局部修改，delete 删除，reference 的 path 为模块名，npm 或 pip 的 path 是包名。"
         "一次 check 或 command 已实际运行全部工程检查，不要按子命令重复检查相同源码。功能完成后直接 finish，平台会在提交前独立构建。禁止更改测试目标。"
-        "frontend/index.html、工程配置、frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
+        "frontend/index.html、工程配置、frontend/src/http.ts、frontend/src/http.test.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
         "要设置页面标题请在 React 应用设置 document.title。只读模板文件不能用 write、patch 或 delete 修改。"
         "端到端和验收脚本由 QA 独立负责，禁止写 frontend/tests、配置、README.md 和浏览器脚本。工程自测仅在 backend/tests/*.py、frontend/src/*.test.ts 或 *.test.tsx 中编写。"
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"

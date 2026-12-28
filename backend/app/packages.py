@@ -42,6 +42,11 @@ def add(files, kind, name, config=None):
     )
     if len(name) > 90 or not re.fullmatch(pattern, name):
         raise ValueError("Only registry package names are allowed")
+    if kind == "npm" and name == "@testing-library/jest-dom":
+        frontend = json.loads(files["frontend/package.json"])
+        # jest-dom 8 requires Vitest 5. Keep explicit versions and other toolchains intact.
+        if frontend.get("devDependencies", {}).get("vitest") == "3.2.6":
+            name = "@testing-library/jest-dom@6.9.1"
     if config and config.hosted:
         from .executor import resolve
 

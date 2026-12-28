@@ -622,6 +622,18 @@ def create_app(config=None, *, start_worker=True):
                     "_pictures",
                 )
             }
+            if (
+                old.status == "failed"
+                and r.result.get("_phase") == "build"
+                and r.result.get("_self", 0) >= 2
+                and old.result.get("error")
+            ):
+                # Rebuilding an unchanged, exhausted checkpoint cannot repair it.
+                # Give ER the latest failure, retaining self-check and Ticket usage.
+                r.result.update(_phase="code", _error=old.result["error"])
+                r.result["_direction"] = {
+                    k: v for k, v in r.result.get("_direction", {}).items() if k != "approach"
+                }
             if r.result.get("_phase") == "code" and not r.result.get("_design"):
                 # No valid design was returned before interruption. Ask QA alongside ER.
                 r.result.pop("_design", None)

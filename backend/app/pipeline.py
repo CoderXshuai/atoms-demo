@@ -624,7 +624,8 @@ def perform(flow, parent):
         elif phase == "replan":
             advice = roles.ask(
                 coding.Advice,
-                "Leader 只调整实现路径，保持原验收标准、底层权限和所有已用预算。",
+                "Leader 只调整实现路径，保持原验收标准、底层权限和所有已用预算。"
+                + coding.TEST_ENVIRONMENT,
                 request(),
             )
             if update(

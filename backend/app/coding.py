@@ -12,6 +12,14 @@ from .agents import Intent
 from .runtime import BuildError
 from .workspace import CATALOG, allowed, hash_of, recipe, signature, summary, validate
 
+TEST_ENVIRONMENT = (
+    "Vitest 默认使用 Node，没有 window 或 document。纯逻辑测试使用默认环境。声明类型或修改应用不能提供 DOM。"
+    "测试 DOM 时先检查 frontend/package.json，缺少 jsdom 就用 npm 工具添加，"
+    "并在相应测试文件首行写 // @vitest-environment jsdom。"
+    "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
+    "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
+)
+
 
 class Tool(BaseModel):
     tool: Literal[
@@ -319,11 +327,12 @@ def edit(roles, request, files, old, previous, check):
         "一次 check 或 command 已实际运行全部工程检查，不要按子命令重复检查相同源码。功能完成后直接 finish，平台会在提交前独立构建。禁止更改测试目标。"
         "frontend/index.html、工程配置、frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
         "要设置页面标题请在 React 应用设置 document.title。只读模板文件不能用 write、patch 或 delete 修改。"
-        "端到端和验收脚本由 QA 独立负责，禁止写 frontend/tests、配置、README.md 和浏览器脚本。工程自测仅在 backend/tests/*.py 或 frontend/src/*.test.ts 中编写。"
+        "端到端和验收脚本由 QA 独立负责，禁止写 frontend/tests、配置、README.md 和浏览器脚本。工程自测仅在 backend/tests/*.py、frontend/src/*.test.ts 或 *.test.tsx 中编写。"
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"
         "前端 React19，frontend/src/App.tsx 默认导出 App，styles.css，lucide-react，本地 state，严格 TS。遵守计划的 data-test 与可见文案，测试交互用真实按钮。"
         "业务数据用 ./http 的 api，禁止 localStorage 和外网。后端 backend/app/api.py 的 router 前缀已为 /api，SQLAlchemy Base 与 transaction 从 .db 导入。"
         "接口用 Depends(transaction,scope='function') 在发送响应前提交，不能在客户端成功后才提交事务。新表在 backend/app/models.py 注册并在 backend/migrations/versions 下增加 Alembic 脚本。禁止直接执行 shell。"
+        + TEST_ENVIRONMENT
         + guide,
         dialogue,
     )

@@ -100,6 +100,7 @@ def scenario(case, api):
 
     actual = []
     responses = []
+    sessions = {}
 
     def resolve(match):
         value = responses[int(match.group(1)) - 1][match.group(2)]
@@ -107,18 +108,50 @@ def scenario(case, api):
             raise ValueError("Invalid resource reference")
         return str(value)
 
+    def identity(ref):
+        if not ref:
+            return None
+        if not re.fullmatch(
+            r"\$[1-9]\d?\.(?:[a-zA-Z_]\w*\.){0,2}(?:token|access_token|accessToken)", ref
+        ):
+            raise ValueError("Invalid identity reference")
+        num, *fields = ref[1:].split(".")
+        obj = responses[int(num) - 1]
+        for field in fields:
+            obj = obj[field]
+        if not isinstance(obj, str) or not re.fullmatch(r"[\x21-\x7e]{1,1024}", obj):
+            raise ValueError("Invalid session response")
+        return obj
+
     for req in case["requests"]:
         path = re.sub(r"\$(\d+)\.(\w+)", resolve, req["path"])
 
-        def send(path=path, req=req):
-            return api(path, req["method"], req["body"])
+        def send(index=0, path=path, req=req):
+            body = req["body"]
+            ref = req.get("bearer_from")
+            if index:
+                ref = req.get("concurrent_bearer_from") or ref
+                if req.get("concurrent_body") is not None:
+                    body = req["concurrent_body"]
+            token = identity(ref)
+            if getattr(api, "session_aware", False):
+                actor = req.get("actor") or "default"
+                if index:
+                    actor = req.get("concurrent_actor") or actor
+                jar = sessions.setdefault(actor, [])
+                return api(
+                    path, req["method"], body, token, jar=jar.copy() if req["parallel"] else jar
+                )
+            if token:
+                return api(path, req["method"], body, token)
+            return api(path, req["method"], body)
 
         if req["parallel"]:
             barrier = Barrier(2, timeout=8)
 
             def start(_, barrier=barrier, send=send):
                 barrier.wait()
-                return send()
+                return send(_)
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 replies = sorted(pool.map(start, range(2)), key=lambda x: x["code"])
@@ -135,6 +168,12 @@ def scenario(case, api):
                         value = len(value)
                     else:
                         value = value[int(part)] if isinstance(value, list) else value[part]
+                if isinstance(value, (list, dict)) and re.search(
+                    r'"[^"]*(?:token|password|secret|authorization)[^"]*"\s*:',
+                    json.dumps(value),
+                    re.I,
+                ):
+                    raise ValueError("Do not record session credentials")
                 row["value"] = value
             except (KeyError, IndexError, TypeError, ValueError):
                 row["missing"] = True

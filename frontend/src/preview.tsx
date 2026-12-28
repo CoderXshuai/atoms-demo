@@ -96,6 +96,12 @@ export function Preview({
   setEdit: (t: string) => void
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
+  const [previewSession] = useState(() => {
+    const key = 'atoms.preview.' + pid
+    const id = sessionStorage.getItem(key) || crypto.randomUUID().replaceAll('-', '')
+    sessionStorage.setItem(key, id)
+    return id
+  })
   const temp = useRef({ rows: [] as unknown[], rev: 0 })
   const [mobile, setMobile] = useState(false)
   const [pick, setPick] = useState(false)
@@ -174,6 +180,7 @@ export function Preview({
             token,
             draft: snap.draft,
             previewRevision: snap.previewRevision,
+            previewSession,
             reads: batch.map((item) => item.path),
           })
           target.postMessage({ ...reply, code: response.code, data: response.data }, '*')
@@ -260,7 +267,7 @@ export function Preview({
       window.removeEventListener('message', receive)
       window.removeEventListener('keydown', onKey)
     }
-  }, [pick, select, pid, snap, warn, nonce, studio, protect, locked])
+  }, [pick, select, pid, snap, warn, nonce, studio, protect, locked, previewSession])
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ type: 'atoms:pick', enabled: pick }, '*')
   }, [pick])

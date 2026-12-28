@@ -584,6 +584,36 @@ def create_app(config=None, *, start_worker=True):
                     suiteId=old.result.get("suiteId"),
                 ),
             )
+        elif (
+            retry
+            and old.status in ("blocked", "failed")
+            and old.result.get("_work")
+            and old.result.get("_workManifest")
+            and old.result.get("_phase")
+            in ("code", "build", "backend_design", "script_design", "review")
+            and not old.result.get("suite")
+            and not old.repairs
+            and (old.result.get("stages") or old.result.get("_sealed"))
+        ):
+            # Keep stage evidence, rules, pre-freeze tests and content hashes on explicit retry.
+            r.result = {
+                k: v
+                for k, v in old.result.items()
+                if k
+                not in (
+                    "usage",
+                    "ticketUsage",
+                    "inconclusive",
+                    "error",
+                    "category",
+                    "_progress",
+                    "_noProgress",
+                    "_observations",
+                    "_tool_errors",
+                    "_pictures",
+                )
+            }
+            r.result.update(resumedFrom=old.id, _stage_step=0)
         db.add(r)
         db.flush()
         t = db.get(Ticket, ticket)

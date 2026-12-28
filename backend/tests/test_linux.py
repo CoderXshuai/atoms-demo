@@ -141,3 +141,93 @@ def test_visible_cells_and_order_are_asserted_in_a_real_browser(tmp_path):
     ]
     result = execute(cfg, assemble([]), "qa", html=html, cases=cases)
     assert [r["passed"] for r in result["checks"]] == [True, True, False, False, False]
+
+
+def test_cookie_roles_and_concurrent_buyers(tmp_path):
+    from app import acceptance
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    files = assemble([])
+    files["backend/app/api.py"] = """
+from fastapi import APIRouter,Request,Response
+router=APIRouter()
+@router.post("/login")
+def login(body: dict,response:Response):
+    response.set_cookie("app_user", body["name"], httponly=True,path="/api")
+    return {"ready":True}
+@router.get("/me")
+def me(request:Request):
+    return {"name":request.cookies.get("app_user","guest")}
+@router.post("/checkout")
+def checkout(body:dict, request:Request):
+    if body["owner"] != request.cookies.get("app_user"):
+        return Response(status_code=403)
+    return {"paid": True}
+@router.post("/logout")
+def logout(response:Response):
+    response.delete_cookie("app_user",path="/api")
+    return {"ok":True}
+"""
+    routes = {"POST login": {}, "GET me": {}, "POST checkout": {}, "POST logout": {}}
+
+    def step(name):
+        return acceptance.Step(
+            method="POST",
+            path="login",
+            statuses=[200],
+            actor=name,
+            body_json='{"name":"' + name + '"}',
+            field="",
+            value_json="",
+        )
+
+    a = acceptance.Step(
+        method="POST",
+        path="checkout",
+        actor="a",
+        concurrent_actor="b",
+        statuses=[200, 200],
+        body_json='{"owner":"a"}',
+        concurrent_body_json='{"owner":"b"}',
+        field="paid",
+        value_json="true",
+    )
+    suite = acceptance.BackendSuite(
+        cases=[
+            acceptance.Scenario(
+                title="两人购买", rules=[1], requests=[step("a"), step("b"), a], observations=[]
+            )
+        ]
+    )
+    surface = {"tables": {}, "routes": routes}
+    cases = acceptance.compile_cases(suite, surface, ["分开登录"])
+    source = """post('login',{'name':'buyer-a'},'a')
+post('login',{'name':'buyer-b'},'b')
+assert get('me',None,'a')['data']['name']=='buyer-a'
+assert get('me',None,'b')['data']['name']=='buyer-b'
+post('logout',{},'a')
+assert get('me',None,'a')['data']['name']=='guest'
+assert get('me',None,'b')['data']['name']=='buyer-b'"""
+    cases += acceptance.compile_programs(
+        acceptance.Programs(
+            scripts=[acceptance.TestProgram(title="登录隔离", rules=[1], source=source)]
+        ),
+        surface,
+        ["分开登录"],
+    )
+    result = execute(cfg, files, "qa", cases=cases)
+    assert len(result["checks"]) == 2 and all(r["passed"] for r in result["checks"]), result[
+        "checks"
+    ]
+    first = execute(
+        cfg, files, "invoke", request=dict(path="login", method="POST", body={"name": "Ada"})
+    )
+    second = execute(
+        cfg,
+        files,
+        "invoke",
+        snapshot=first["snapshot"],
+        cookies=first["cookies"],
+        request=dict(path="me", method="GET"),
+    )
+    assert second["data"]["name"] == "Ada"

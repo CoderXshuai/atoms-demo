@@ -304,43 +304,24 @@ def edit(roles, request, files, old, previous, check):
     observations = []
     ready = False
     failed = False
-    patch_set = [t for t in result.actions if t.tool == "patch"]
-    grouped = len(patch_set) > 1
-    if grouped:
-        # Do not reorder patches across a read, build or dependency operation.
-        indices = [i for i, t in enumerate(result.actions) if t.tool == "patch"]
-        if indices[-1] - indices[0] + 1 != len(indices):
-            return (
-                False,
-                "请连续提交一组补丁",
-                [dict(tool="patch", path="", error="Group related patches together")],
-            )
-    applied = False
+    # Apply in order. A build is a deliberate checkpoint, never discard diagnostics.
+    rollback = files.copy() if sum(t.tool == "patch" for t in result.actions) > 1 else None
     for tool in result.actions:
         try:
             toolkit.allow("ER", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
-            if grouped and tool.tool == "patch":
-                if applied:
-                    continue
-                applied = True
-                merged = files.copy()
-                successful = []
-                for patch in patch_set:
-                    value = feedback(merged, patch, old, [])
-                    successful.append(dict(tool="patch", path=patch.path, result=value))
-                validate(merged)
-                files.update(merged)
-                observations.extend(successful)
-                continue
             if tool.tool == "finish":
                 ready = not failed
                 break
             if tool.tool == "check":
                 if failed:
                     break
+                if rollback is not None:
+                    rollback = files.copy()
                 check()
+                if rollback is not None:
+                    rollback = files.copy()
                 value = "工程自检已通过"
             elif tool.tool in ("npm", "pip"):
                 from .packages import add
@@ -351,11 +332,19 @@ def edit(roles, request, files, old, previous, check):
                 value = feedback(files, tool, old, observations)
             observations.append({"tool": tool.tool, "path": tool.path, "result": value})
         except (ValueError, KeyError, BuildError) as exc:
-            if grouped and tool.tool == "patch":
+            if rollback is not None and tool.tool != "check":
+                files.clear()
+                files.update(rollback)
                 return (
                     False,
-                    "补丁冲突，未应用整组补丁",
-                    [dict(tool="patch", path=patch.path, error=str(exc)[:1300])],
+                    "修改批次已回滚 · " + tool.path[:90] + " · " + str(exc)[:120],
+                    [
+                        dict(
+                            tool=tool.tool,
+                            path=tool.path,
+                            error="本批次修改未生效。" + str(exc)[:1100],
+                        )
+                    ],
                 )
             observations.append({"tool": tool.tool, "path": tool.path, "error": str(exc)[:1300]})
             failed = True

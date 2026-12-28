@@ -164,6 +164,7 @@ class Runner:
         self.query = query
         self.values = {}
         self.secrets = {}
+        self.sessions = {}
         self.tainted = set()
         self.fields = set()
         self.business = False
@@ -217,8 +218,20 @@ class Runner:
         body = args[1] if len(args) > 1 else None
         if body is not None and (name == "get" or not isinstance(body, (dict, list))):
             raise ValueError("请求体格式无效")
-        token = self.secrets[args[2]] if len(args) == 3 else None
-        resp = self.api(args[0], name.upper(), body, token)
+        actor = args[2] if len(args) == 3 else "default"
+        if (
+            not isinstance(actor, str)
+            or len(actor) > 42
+            or (actor not in self.sessions and len(self.sessions) >= 6)
+        ):
+            raise ValueError("身份超出预算")
+        token = self.secrets.get(actor)
+        if getattr(self.api, "session_aware", False):
+            resp = self.api(
+                args[0], name.upper(), body, token, jar=self.sessions.setdefault(actor, [])
+            )
+        else:
+            resp = self.api(args[0], name.upper(), body, token)
         self.events.append(f"{name.upper()} /api/{args[0].partition('?')[0][:80]} → {resp['code']}")
         if not 200 <= resp["code"] < 500:
             raise AssertionError("服务端未正常响应")

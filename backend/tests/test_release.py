@@ -323,11 +323,13 @@ def test_capabilities_and_atomic_patch_groups():
         dict(tool="patch", path="frontend/src/App.tsx", find="absent-marker", value="ok"),
         dict(tool="finish", path="", find="", value=""),
     ]
+    actions.insert(1, dict(tool="write", path="backend/app/new.py", find="", value="answer=42"))
     roles = SimpleNamespace(ask=lambda *_: coding.Batch(progress="修改", actions=actions))
     ready, _, obs = coding.edit(roles, {}, files, before, [], None)
     assert not ready and files == before and obs[0]["path"].endswith("App.tsx")
-    actions[1]["find"] = files["frontend/src/App.tsx"]
+    actions[2]["find"] = files["frontend/src/App.tsx"]
     assert coding.edit(roles, {}, files, before, [], None)[0]
+    assert files["backend/app/new.py"] == "answer=42"
     assert files[path] == "body {color:maroon}" and files["frontend/src/App.tsx"] == "ok"
 
 

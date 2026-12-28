@@ -1,15 +1,16 @@
 """Private, per-project database checkpoints. The VM holds no durable state."""
 
 import base64
+from hashlib import sha256
 from time import time
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 
 from . import executor, storage
-from .db import Instance, Project, Run, Version, uid
+from .db import Instance, PreviewSession, Project, Run, Version, uid
 from .runtime import BuildError, ExecutionError
 
 
@@ -23,6 +24,7 @@ class RequestBody(BaseModel):
     token: str | None = Field(None, max_length=1024)
     body: dict | list | None = None
     draft: str | None = Field(None, pattern="^[0-9a-f]{32}$")
+    previewSession: str | None = Field(None, pattern="^[0-9a-f]{32}$")
     previewRevision: str | None = Field(None, pattern="^[0-9a-f]{32}$")
 
 
@@ -139,6 +141,10 @@ def invoke(sessions, config, pid, owner, number, body):
         files = storage.sources(storage.unpack(storage.load(config, key)))
         if "project.json" not in files:
             raise HTTPException(409, "应用格式错误")
+        # The untrusted iframe never receives session credentials or platform cookies.
+        sid = sha256(f"{owner}/{ikey}/{key}/{body.previewSession}".encode()).hexdigest()
+        session = db.get(PreviewSession, sid) if body.previewSession else None
+        cookies = session.jar if session and session.expires > time() else []
         try:
             result = executor.execute(
                 config,
@@ -146,11 +152,22 @@ def invoke(sessions, config, pid, owner, number, body):
                 "invoke",
                 retain=vm,
                 snapshot=read_data(config, current.data_ref),
-                request=body.model_dump(exclude={"draft", "reads", "previewRevision"}),
+                request=body.model_dump(
+                    exclude={"draft", "reads", "previewRevision", "previewSession"}
+                ),
+                cookies=cookies,
                 reads=body.reads,
             )
         except (BuildError, ExecutionError) as exc:
             raise HTTPException(503, "应用服务正在恢复，请稍后再试") from exc
+        if body.previewSession:
+            jar = result.pop("cookies", [])
+            if jar:
+                db.merge(PreviewSession(key=sid, jar=jar, expires=time() + 43200))
+            elif session:
+                db.delete(session)
+            if current.calls % 20 == 0:
+                db.execute(delete(PreviewSession).where(PreviewSession.expires < time()))
         if result.get("snapshot"):
             current.data_ref = save_data(config, result["snapshot"])
             current.writes += 1

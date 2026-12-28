@@ -89,7 +89,31 @@ def dump():
     return base64.b64encode(data).decode()
 
 
-def api(path, method="GET", body=None, token=None):
+def api(path, method="GET", body=None, token=None, jar=None):
+    import http.cookiejar as cj
+
+    cookies = cj.CookieJar()
+    for record in jar or []:
+        cookies.set_cookie(
+            cj.Cookie(
+                version=0,
+                name=record["name"],
+                value=record["value"],
+                port=None,
+                port_specified=False,
+                domain="127.0.0.1",
+                domain_specified=False,
+                domain_initial_dot=False,
+                path=record["path"],
+                path_specified=True,
+                secure=False,
+                expires=record["expires"],
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={},
+            )
+        )
     from urllib.error import HTTPError
 
     headers = {"content-type": "application/json"}
@@ -107,14 +131,30 @@ def api(path, method="GET", body=None, token=None):
             return None
 
     try:
-        r = urllib.request.build_opener(NoRedirect).open(req, timeout=8)
+        r = urllib.request.build_opener(
+            NoRedirect, urllib.request.HTTPCookieProcessor(cookies)
+        ).open(req, timeout=8)
     except HTTPError as exc:
         r = exc
+    if jar is not None:
+        # A single loopback origin is used inside this project's disposable VM.
+        cookies.clear_expired_cookies()
+        items = [
+            dict(name=c.name, value=c.value, path=c.path, expires=c.expires)
+            for c in cookies
+            if c.domain == "127.0.0.1" and c.path.startswith("/") and c.value is not None
+        ]
+        if len(items) > 16 or len(json.dumps(items)) > 14000:
+            raise ValueError("Application cookie budget exceeded")
+        jar[:] = items
     with r:
         raw = r.read(350001)
         if len(raw) > 350000:
             raise ValueError("Response too large")
         return {"code": r.status, "data": json.loads(raw) if raw else None}
+
+
+api.session_aware = True
 
 
 def serve():
@@ -474,10 +514,12 @@ def run(data):
     proc = serve()
     try:
         if action == "invoke":
-            result = api(**data["request"])
+            jar = data.get("cookies", [])
+            result = api(**data["request"], jar=jar)
+            result["cookies"] = jar
             if data.get("reads"):
                 result["reads"] = [
-                    api(path, token=data["request"].get("token")) for path in data["reads"]
+                    api(path, token=data["request"].get("token"), jar=jar) for path in data["reads"]
                 ]
             if data["request"]["method"] != "GET" and result["code"] < 400:
                 result["snapshot"] = dump()

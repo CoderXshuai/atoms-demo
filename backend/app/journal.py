@@ -209,9 +209,20 @@ class Journal:
             if details:
                 r.result = {**r.result, **details}
                 if "usage" in details:
+                    prior = job.get("prior")
+                    if prior is None:
+                        # Remote updates authenticate by lease only. Never trust worker accounting for older runs.
+                        prior = meter.totals(
+                            row.get("usage", {})
+                            for row in db.scalars(
+                                select(Run.result).where(
+                                    Run.project_id == p.id, Run.ticket == r.ticket, Run.id != r.id
+                                )
+                            )
+                        )
                     r.result = {
                         **r.result,
-                        "ticketUsage": meter.totals([job.get("prior", {}), details["usage"]]),
+                        "ticketUsage": meter.totals([prior, details["usage"]]),
                     }
             if checkpoint:
                 r.result = {**r.result, "_work": checkpoint["artifact"]}

@@ -16,6 +16,11 @@ class Step(BaseModel):
     statuses: list[int] = Field(min_length=1, max_length=2)
     field: str = Field(max_length=120)
     value_json: str = Field(max_length=270)
+    actor: str = Field("", max_length=42)
+    concurrent_actor: str = Field("", max_length=42)
+    bearer_from: str = Field("", max_length=100)
+    concurrent_bearer_from: str = Field("", max_length=100)
+    concurrent_body_json: str = Field("", max_length=1800)
 
 
 class Observation(BaseModel):
@@ -27,7 +32,7 @@ class Observation(BaseModel):
 class Scenario(BaseModel):
     title: str = Field(min_length=1, max_length=90)
     rules: list[int] = Field(min_length=1, max_length=8)
-    requests: list[Step] = Field(min_length=1, max_length=5)
+    requests: list[Step] = Field(min_length=1, max_length=10)
     observations: list[Observation] = Field(max_length=3)
 
 
@@ -139,6 +144,19 @@ def compile_cases(suite, surface, rules, require_parallel=False):
             body = parse_json(op.body_json, None)
             if body is not None and (not isinstance(body, (dict, list)) or op.method == "GET"):
                 raise ValueError("请求体必须是 JSON 对象或数组，GET 留空。")
+            for ref in (op.bearer_from, op.concurrent_bearer_from):
+                if not ref:
+                    continue
+                token = re.fullmatch(
+                    r"\$(\d+)\.(?:[a-zA-Z_]\w*\.){0,2}(token|access_token|accessToken)", ref
+                )
+                if not token or not 0 < int(token[1]) < index:
+                    raise ValueError("身份仅可引用先前步骤返回的 token 字段。")
+            other = parse_json(op.concurrent_body_json, None)
+            if other is not None and (not isinstance(other, (dict, list)) or op.method == "GET"):
+                raise ValueError("并发写入参数不合法")
+            if (other is not None or op.concurrent_bearer_from) and len(op.statuses) != 2:
+                raise ValueError("并发操作需要两项预期状态")
             statuses = sorted(op.statuses)
             if any(not 200 <= code < 500 for code in statuses):
                 raise ValueError("服务故障不能判通过")
@@ -147,6 +165,8 @@ def compile_cases(suite, surface, rules, require_parallel=False):
                 field = op.field.removeprefix("$.")
                 if not re.fullmatch(r"[\w-]+(\.[\w-]+)*", field) or not op.value_json.strip():
                     raise ValueError("响应断言需要字段路径与精确值")
+                if re.search(r"token|password|secret|authorization", field, re.I):
+                    raise ValueError("不得记录会话凭据")
                 wanted["field"] = field
                 wanted["value"] = parse_json(op.value_json, None)
                 meaningful = True
@@ -162,6 +182,11 @@ def compile_cases(suite, surface, rules, require_parallel=False):
                     path=path,
                     body=body,
                     parallel=len(statuses) == 2,
+                    actor=op.actor,
+                    concurrent_actor=op.concurrent_actor,
+                    bearer_from=op.bearer_from,
+                    concurrent_bearer_from=op.concurrent_bearer_from,
+                    concurrent_body=other,
                     field=wanted.get("field"),
                 )
             )
@@ -221,7 +246,10 @@ def design(roles, goal, plan, rules, surface, direction, existing):
         "预期必须独立推导。每个场景独立从迁移后空库开始，同一场景内先创建所需数据。"
         "优先覆盖尚无用例的接口和数据标准。rules 仅填请求和断言实际验证的验收标准编号。接口仅限所列 method 和 path，不含 /api 前缀，动态路径可用 $1.id 引用第一步返回对象的 id。"
         "body_json 是 JSON 对象字符串，GET 填空字符串。statuses 是预期 HTTP 状态码数组，普通请求只放一个数字。"
-        "特别要求互斥写入时，填写两个状态码表示用两个连接同时发送该步的同一请求，一成功一冲突且核对恰好一条记录。"
+        "若使用 Cookie 登录，注册、登录及各次调用通过 actor 指定同一模拟浏览器，如 admin、buyer，系统自动保存 Cookie；不同身份指定不同 actor。无需 Cookie 时填空串。并发第二笔的 concurrent_actor 默认同第一笔。"
+        "每组最多10步。bearer_from 填空字符串表示匿名，登录后用 $1.token 或 $2.access_token 引用同一场景前面步骤的真实身份令牌。禁止在预期里写令牌。"
+        "互斥写入时，填写两个状态码表示两个连接同时发送，必须一成功一冲突并验证目标表恰好一条。若接口幂等，第二笔需独立的请求编号。"
+        "concurrent_body_json 与 concurrent_bearer_from 仅在并发时按需填写第二笔完整请求体、身份引用，留空则复用第一笔。普通请求两者都为空字符串。"
         "field 使用响应 JSON 字段路径，数组用 0.id 等，value_json 填独立推导的精确 JSON 标量，字符串须含双引号。无需字段时两者均填空字符串。"
         "有计算必须验证具体数值，不能仅断言成功。涉及持久化时 observations 必须包含成功写入后的表记录数断言。"
         "where_json 填精确匹配的列值 JSON 对象字符串，{} 表示整表计数。不得用 SQL、脚本或未声明的字段。"
@@ -285,7 +313,8 @@ def scripts(roles, goal, plan, surface, files, existing):
         "只可通过 get('path') 或 post('path',dict_literal)、put、patch、delete 请求业务接口，去掉/api/。"
         "响应格式为 {'status':HTTP状态码,'data':JSON响应体}，用 r['data']['id'] 访问，动态路径用 'items/'+str(item_id)。"
         "数据库 count('实际表名',{'列名':值}) 返回匹配记录数，count('表名') 为整表。首次写入前可保存计数作差。"
-        "多身份时 identify('a',r['data']['token']) 仅保存临时令牌，然后 get('path',None,'a') 或 post('path',body,'a')。"
+        "若应用采用 Cookie 登录，post('auth/register',body,'a') 后 get('products',None,'a') 自动复用该模拟会话，其他账号用不同名字，最多6个。不要自行从正文提取 Cookie。"
+        "响应返回 token 时多身份使用 identify('a',r['data']['token']) 仅保存临时令牌，然后 get('path',None,'a') 或 post('path',body,'a')。"
         "最多24次请求，每个循环上限32次，必须 assert 真实返回的业务字段或数据变化，不能只断言 HTTP 状态。"
         "不要依赖没有约定的错误文案、记录编号或未保证的顺序。"
     )

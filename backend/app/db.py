@@ -124,6 +124,13 @@ class Instance(Base):
     updated: Mapped[float] = mapped_column(Float(53), default=time)
 
 
+class PreviewSession(Base):
+    __tablename__ = "preview_sessions"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    jar: Mapped[list] = mapped_column(JSON)
+    expires: Mapped[float] = mapped_column(Float(53), index=True)
+
+
 class PreferenceRevision(Base):
     __tablename__ = "preference_revisions"
     owner: Mapped[str] = mapped_column(String(64), primary_key=True)

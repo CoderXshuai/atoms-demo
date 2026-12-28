@@ -93,10 +93,12 @@ def supports(case, proof):
         changed = [i for i, a in enumerate(steps) if a in ("click", "fill", "select")]
         if proof == "visible":
             return bool(case.get("target") and case.get("expected"))
+        if proof == "disappearance":
+            return bool(changed or "reload" in steps) and (
+                "watchRemoval" in steps or "gone" in steps
+            )
         if not changed:
             return False
-        if proof == "disappearance":
-            return "watchRemoval" in steps or "gone" in steps
         if proof == "persistence":
             return "reload" in steps[changed[0] + 1 :]
         if proof == "calculation":
@@ -156,14 +158,17 @@ def bind_browser_checks(cases, surface):
         for i, step in enumerate(steps):
             if step["action"] == "watchRemoval":
                 if not step["value"].strip() or not any(
-                    a["action"] in ("fill", "click", "select") for a in steps[i + 1 :]
+                    a["action"] in ("fill", "click", "select", "reload") for a in steps[i + 1 :]
                 ):
                     raise ValueError("watchRemoval 必须在改变状态的操作之前观察非空旧文案。")
             # Preserve the original two-step format for previously sealed runs.
             if step["action"] == "gone":
                 if not step["value"].strip() or not any(
                     s == {**step, "action": "wait"}
-                    and any(a["action"] in ("fill", "click", "select") for a in steps[j + 1 : i])
+                    and any(
+                        a["action"] in ("fill", "click", "select", "reload")
+                        for a in steps[j + 1 : i]
+                    )
                     for j, s in enumerate(steps[:i])
                 ):
                     raise ValueError("gone 需要先 wait 确认同一目标和内容，再执行改变状态的操作。")

@@ -251,3 +251,32 @@ def test_fixture_cleanup():
     report = execute(cfg, files, "build")
     assert "entries" in report["surface"]["tables"]
     assert "temporary_entries" not in report["surface"]["tables"]
+
+
+def test_reload_requires_visible_result_then_actual_removal(tmp_path):
+    from app.acceptance import bind_browser_checks
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<div id="root"><h1 data-test="title">Ready</h1>
+        <input data-test="draft"><span data-test="persistent">previous</span></div>"""
+    cases = [
+        dict(
+            title=target,
+            steps=[
+                dict(action="fill", target="draft", value="previous"),
+                dict(action="watchRemoval", target=target, value="previous"),
+                dict(action="reload", target="", value=""),
+            ],
+            target="title",
+            contains=True,
+            expected="Ready",
+            width=390,
+        )
+        for target in ("draft", "persistent")
+    ]
+    bound = bind_browser_checks(cases, {})
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=bound)["checks"]
+    assert [r["passed"] for r in rows] == [True, False], rows
+    assert "仍显示旧值" in rows[1]["actual"]
+    with pytest.raises(ValueError, match="watchRemoval"):
+        bind_browser_checks([dict(cases[0], steps=cases[0]["steps"][:-1])], {})

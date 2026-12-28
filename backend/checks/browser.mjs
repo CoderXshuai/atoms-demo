@@ -199,8 +199,19 @@ try {
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i]
         const el = find(s.target)
-        if (s.action === 'reload') await page.reload()
-        else if (
+        if (s.action === 'reload') {
+          await page.reload()
+          if (removed.length) {
+            // Do not accept a transient empty state before the page restores its data.
+            const until = Date.now() + 4000
+            do {
+              await page.evaluate(
+                () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+              )
+            } while (inFlight.size && Date.now() < until)
+            if (inFlight.size) throw Error('Timeout waiting for reload data')
+          }
+        } else if (
           s.action === 'click' &&
           steps[i + 1]?.action === 'wait' &&
           steps[i + 2]?.action === 'click' &&

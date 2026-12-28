@@ -19,8 +19,10 @@ const browser = await chromium.launch({
 const rows = []
 function compare(c, actual) {
   if (!c.contains) return actual === c.expected
-  const text = actual.replace(/\s+/g, ''),
-    wanted = c.expected.replace(/\s+/g, '')
+  // Preserve a boundary between adjacent numbers, including separate lines of a list.
+  const normalize = (value) => value.replace(/(\d)\s+(?=\d)/g, '$1\u0001').replace(/\s+/g, '')
+  const text = normalize(actual),
+    wanted = normalize(c.expected)
   if (!wanted) return false
   for (let i = text.indexOf(wanted); i >= 0; i = text.indexOf(wanted, i + 1)) {
     if (/^\d/.test(wanted) && /\d[.,]?$/.test(text.slice(0, i))) continue
@@ -34,6 +36,12 @@ try {
     const page = await browser.newPage({ viewport: { width: c.width || 1200, height: 830 } })
     page.setDefaultTimeout(4000)
     const runtimeErrors = []
+    const steps = [...(c.steps || [])]
+    const observations = []
+    let pending = null
+    let inspectButton = false
+    let matchingRequests = 0
+    let faultObserved = false
     page.on('pageerror', (e) => runtimeErrors.push(e.message.slice(0, 180)))
     let actual = '',
       category = 'business',
@@ -53,7 +61,41 @@ try {
           const path = new URL('files/' + url.pathname.split('/').pop(), fonts)
           return route.fulfill({ contentType: 'font/woff2', body: readFileSync(path) })
         }
-        return url.pathname.startsWith('/api/') ? route.continue() : route.abort()
+        if (!url.pathname.startsWith('/api/')) return route.abort()
+        const method = route.request().method()
+        if (c.fault && method === c.fault.method && url.pathname === '/api/' + c.fault.path) {
+          matchingRequests++
+          if (matchingRequests === c.fault.occurrence) {
+            faultObserved = true
+            observations.push(
+              method + ' ' + url.pathname + ' · 模拟第 ' + matchingRequests + ' 次请求返回 HTTP 503',
+            )
+            return route.fulfill({ status: 503, json: { detail: 'Service unavailable' } })
+          }
+        }
+        if (pending && method !== 'GET') {
+          const hold = pending
+          hold.count++
+          if (hold.count > 1) return route.abort()
+          hold.request = route.request()
+          return hold.gate.then(() => route.continue()).catch(() => {})
+        }
+        if (inspectButton && method !== 'GET') {
+          // The last click can assert the transient busy label of this control.
+          // Send the real request, then delay only the response in this QA page.
+          inspectButton = false
+          observations.push(method + ' ' + url.pathname + ' · 延迟返回 600 ms，观察按钮状态')
+          return route
+            .fetch({ maxRedirects: 0 })
+            .then(async (response) => {
+              await new Promise((resolve) => setTimeout(resolve, 600))
+              if (!page.isClosed()) await route.fulfill({ response })
+            })
+            .catch(() => {
+              if (!page.isClosed()) return route.abort()
+            })
+        }
+        return route.continue()
       })
       await page.goto('http://127.0.0.1:8080/')
       if (data.smoke) {
@@ -71,11 +113,64 @@ try {
         continue
       }
       const find = (t) => page.locator('[data-test="' + (data.bindings?.[t] || t) + '"]')
-      for (const s of c.steps || []) {
+      for (let i = 0; i < steps.length; i++) {
+        const s = steps[i]
         const el = find(s.target)
         if (s.action === 'reload') await page.reload()
-        else if (s.action === 'click') await el.click()
-        else if (s.action === 'fill') await el.fill(s.value)
+        else if (
+          s.action === 'click' &&
+          steps[i + 1]?.action === 'wait' &&
+          steps[i + 2]?.action === 'click' &&
+          steps[i + 1].target === s.target &&
+          steps[i + 2].target === s.target
+        ) {
+          // For click -> pending label -> click, Playwright's normal auto-wait
+          // can turn a disabled click into a new submission AFTER completion.
+          // Hold the first write briefly and exercise the actual pending state.
+          const hold = { count: 0 }
+          hold.gate = new Promise((resolve) => {
+            hold.release = resolve
+          })
+          pending = hold
+          const timer = setTimeout(() => {
+            pending = null
+            hold.release()
+          }, 1600)
+          try {
+            await el.click()
+            await el.filter({ hasText: steps[i + 1].value }).waitFor()
+            if (!hold.request) {
+              // A normal toggle has no pending write to exercise.
+              pending = null
+              hold.release()
+            }
+            if (pending && (await el.isDisabled())) {
+              // A real pointer press on the disabled button must not queue up.
+              const box = await el.boundingBox()
+              if (!box) throw Error('Button unavailable during submission')
+              await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+            } else await el.click()
+            if (pending && hold.request) {
+              clearTimeout(timer)
+              await page.waitForTimeout(110)
+              const method = hold.request.method()
+              const path = new URL(hold.request.url()).pathname
+              observations.push(method + ' ' + path + ' · 连续点击 2 次，写请求 ' + hold.count + ' 次')
+              if (hold.count !== 1) throw Error('Duplicate writes during pending request')
+              const response = page.waitForResponse((r) => r.request() === hold.request)
+              hold.release()
+              await (await response).finished()
+            }
+          } finally {
+            clearTimeout(timer)
+            pending = null
+            hold.release()
+          }
+          i += 2
+        } else if (s.action === 'click') {
+          inspectButton = i === steps.length - 1 && c.target === s.target && !!c.contains
+          await el.click()
+        } else if (s.action === 'fill') await el.fill(s.value)
         else if (s.action === 'select') {
           await el.waitFor({ state: 'visible' })
           const byValue = await el.evaluate(
@@ -159,6 +254,10 @@ try {
         if (image.length > 130000) throw Error('Screenshot exceeds limit')
         c.evidence = image.toString('base64')
       }
+      if (c.fault && !faultObserved) {
+        category = 'evidence'
+        throw Error('The required HTTP 503 simulation was not triggered')
+      }
       if (runtimeErrors.length) throw Error('Page error: ' + runtimeErrors[0])
       if (
         compare(c, actual) &&
@@ -188,6 +287,7 @@ try {
       actual,
       passed,
       category: passed ? 'pass' : category,
+      observations,
       evidence: c.evidence,
     })
   }

@@ -74,8 +74,15 @@ class Suite(BaseModel):
     cases: list[Case] = Field(min_length=1, max_length=5)
 
 
+class ServiceFailure(BaseModel):
+    method: Literal["GET", "POST", "PUT", "DELETE", "PATCH"]
+    path: str = Field(min_length=1, max_length=180)
+    occurrence: int = Field(ge=1, le=10)
+
+
 class LinkedCase(Case):
     rules: list[int] = Field(min_length=1, max_length=8)
+    fault: ServiceFailure | None
 
 
 class LinkedSuite(BaseModel):
@@ -87,6 +94,10 @@ def browser_contract(request):
         return LinkedSuite, (
             "rules 仅填该用例动作和断言能实际验证的标准序号，从1开始。请覆盖全部可在页面操作验证的标准。"
             "不同页面状态分别建立用例。列表标识应在包含行的容器上，不能假设多个行的文本可以合并。"
+            "正常场景 fault 必须为 null。仅在补测阶段拿到接口时可在 fault 中指定一个真实接口模拟单次 HTTP 503，"
+            "method 填大写方法，path 填相对路径（去掉 /api/），occurrence 从1计数。该请求不会写入数据库。"
+            "如需验证服务暂不可用和重试，必须明确设置 fault，不能只在标题描述。尚无接口信息时留给补测。"
+            "验证写入防重复时，使用同一按钮的 click、wait（等待进行中文案）、click，执行器会在请求未完成时再次点击。"
         )
     return Suite, ""
 

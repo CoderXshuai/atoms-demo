@@ -211,3 +211,62 @@ def test_visible_list_members_are_checked_in_isolation(tmp_path):
     result = execute(cfg, base(), "qa", cases=cases, html=html)["checks"]
     assert [c["passed"] for c in result] == [True, False, False, False]
     assert result[-1]["category"] == "locator"
+
+
+def test_service_failure_must_bind_to_the_real_api():
+    fault = dict(method="POST", path="/api/events", occurrence=2)
+    original = dict(title="retry", fault=fault, expected="stored")
+    bound = acceptance.bind_browser_checks([original], SURFACE)[0]
+    assert bound["fault"]["path"] == "events" and bound["expected"] == original["expected"]
+    for wrong in (
+        dict(method="GET"),
+        dict(path="other"),
+        dict(path="../events"),
+        dict(occurrence=0),
+    ):
+        with pytest.raises(ValueError):
+            acceptance.bind_browser_checks([{**original, "fault": {**fault, **wrong}}], SURFACE)
+    with pytest.raises(ValueError):
+        acceptance.bind_browser_checks([original], {})
+
+
+@pytest.mark.skipif(os.getenv("ATOMS_LINUX_TESTS") != "1", reason="Requires Linux Chromium")
+def test_transient_failure_and_duplicate_writes_have_evidence(tmp_path):
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<html><head></head><body><button data-test="save">Save</button>
+       <div data-test="value">30.20<br>100</div>
+       <script>
+       const b=document.querySelector('button')
+       b.onclick=async()=>{
+         b.disabled=true
+         b.innerText='Saving'
+         const response=await fetch('/api/entries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'event'})})
+         b.innerText=response.ok?'Saved':response.status===503?'Retry':'Error'
+         b.disabled=false
+       }
+       </script></body></html>"""
+    click = dict(action="click", target="save", value="")
+
+    def wait(label):
+        return dict(action="wait", target="save", value=label)
+
+    trial = dict(contains=True, target="save", expected="Saved", width=390)
+    case = dict(trial, title="pending", steps=[click, wait("Saving"), click])
+    fault = dict(method="POST", path="entries", occurrence=1)
+    tests = [
+        case,
+        dict(trial, title="retry", steps=[click, wait("Retry"), click], fault=fault),
+        dict(trial, title="missing failure", steps=[click], fault={**fault, "occurrence": 2}),
+        dict(trial, title="numeric lines", target="value", steps=[], expected="30.20"),
+        dict(trial, title="pending button", steps=[click], expected="Saving"),
+    ]
+    from app.workspace import assemble
+
+    files = assemble(["collection"])
+    results = execute(cfg, files, "qa", cases=tests, html=html)["checks"]
+    assert [c["passed"] for c in results] == [True, True, False, True, True], results
+    assert results[0]["observations"] and results[1]["observations"]
+    assert results[2]["category"] == "evidence"
+    broken = html.replace("b.disabled=true", "")
+    failed = execute(cfg, files, "qa", cases=[case], html=broken)["checks"][0]
+    assert not failed["passed"] and "Duplicate writes" in failed["actual"]

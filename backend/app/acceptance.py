@@ -79,6 +79,32 @@ def missing_rules(cases, criteria):
     return sorted(required - covered)
 
 
+def bind_browser_checks(cases, surface):
+    """Only allow an explicit, single 503 on a real business route in the QA browser."""
+    result = []
+    for c in cases:
+        item = dict(c)
+        fault = item.pop("fault", None)
+        if fault:
+            path = fault["path"].removeprefix("/api/").removeprefix("/")
+            method = fault["method"]
+            n = fault["occurrence"]
+            if (
+                not re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*", path)
+                or not 1 <= n <= 10
+                or not any(
+                    matches(route, path)
+                    for verb, route in (key.split(" ", 1) for key in surface.get("routes", {}))
+                    if verb == method
+                )
+            ):
+                raise ValueError("模拟失败必须绑定已注册的业务接口、合法路径和请求次序。")
+            item["fault"] = dict(method=method, path=path, occurrence=n)
+            item["title"] = f"模拟 {method} /api/{path} 第 {n} 次返回 503 · {c['title']}"
+        result.append(item)
+    return result
+
+
 def compile_cases(suite, surface, rules, require_parallel=False):
     """Constrain all calls to the current API and observed database schema."""
     result = []

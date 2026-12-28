@@ -181,6 +181,7 @@ def perform(flow, parent):
         for _ in range(2):
             try:
                 new = coding.independent(roles, req, False, after)
+                new = acceptance.bind_browser_checks(new, surface if after else {})
                 missing = acceptance.missing_rules(prior + new, criteria)
                 if not after or not missing:
                     return new

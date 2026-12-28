@@ -231,3 +231,23 @@ assert get('me',None,'b')['data']['name']=='buyer-b'"""
         request=dict(path="me", method="GET"),
     )
     assert second["data"]["name"] == "Ada"
+
+
+def test_fixture_teardown_cannot_erase_the_migrated_schema_seen_by_qa(tmp_path):
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    files = assemble(["collection"])
+    files["backend/tests/test_fixture_teardown.py"] = """import os
+
+from sqlalchemy import text
+
+from app.db import engine
+
+
+def test_fixture_cleanup():
+    assert os.environ['PGDATABASE'] == engine.url.database == 'er_tests'
+    with engine.begin() as conn:
+        conn.execute(text('ALTER TABLE entries RENAME TO temporary_entries'))
+"""
+    report = execute(cfg, files, "build")
+    assert "entries" in report["surface"]["tables"]
+    assert "temporary_entries" not in report["surface"]["tables"]

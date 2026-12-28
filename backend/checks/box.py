@@ -36,8 +36,10 @@ def diagnostics(log):
     return "\n".join(parts)[:1800]
 
 
-def command(*cmd, at=root, timeout=45, stdin=None):
-    p = sp.run(list(map(str, cmd)), input=stdin, capture_output=True, cwd=at, timeout=timeout)
+def command(*cmd, at=root, timeout=45, stdin=None, env=None):
+    p = sp.run(
+        list(map(str, cmd)), input=stdin, capture_output=True, cwd=at, timeout=timeout, env=env
+    )
     if p.returncode:
         raise ValueError(
             diagnostics((p.stdout + p.stderr).decode("utf8", "replace")) or str(cmd[0]) + " failed"
@@ -431,7 +433,15 @@ def run(data):
             )
     if action == "build":
         command(python, "-m", "compileall", "-q", "app", at=at)
-        tests = command(python, "-m", "pytest", "-q", "-p", "no:cacheprovider", at=at)
+        # Test setup/teardown may rebuild business tables. Inspect the migrated schema,
+        # never the database left by a fixture. Both databases die with the same VM.
+        command(pg / "createdb", "--template=app", "er_tests")
+        test_env = {
+            **os.environ,
+            "PGDATABASE": "er_tests",
+            "DATABASE_URL": os.environ["DATABASE_URL"].rsplit("/", 1)[0] + "/er_tests",
+        }
+        tests = command(python, "-m", "pytest", "-q", "-p", "no:cacheprovider", at=at, env=test_env)
         generated = {}
         gates = {}
         if Path("frontend/eslint.config.mjs").is_file():

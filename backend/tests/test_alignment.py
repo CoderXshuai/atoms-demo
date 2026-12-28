@@ -48,3 +48,45 @@ def test_incomplete_reference_never_finishes_a_custom_request():
         strategy="console", domain="product_orders", delivery="persistent", extra_changes=["custom"]
     )
     assert choose_project(choice, "新增自定义流程")["strategy"] == "custom"
+
+
+def test_failed_plan_returns_previous_links_without_waiving_numbers():
+    from types import SimpleNamespace
+
+    from app.agents import Agents
+
+    feedback = []
+
+    def ask(_, __, data):
+        feedback.append(data.get("需修正的上次对应关系"))
+        return SimpleNamespace(
+            model_dump=lambda: {
+                "clarification": None,
+                "acceptance": ["单价 6 元"],
+                "requirements": [{"sources": [1]}],
+            }
+        )
+
+    with pytest.raises(ValueError, match="6.8"):
+        Agents.architect(SimpleNamespace(ask=ask), {"用户": "单价 6.8 元"})
+    assert feedback == [None, {"acceptance": ["单价 6 元"], "requirements": [{"sources": [1]}]}]
+
+
+def test_finish_keeps_edits_and_requests_the_missing_test_dependency():
+    from types import SimpleNamespace
+
+    from app.coding import Batch, edit
+    from app.workspace import base
+
+    before = base()
+    files = before.copy()
+    name = "frontend/src/Page.test.tsx"
+    actions = [
+        dict(tool="write", path=name, value="// @vitest-environment jsdom\n", find=""),
+        dict(tool="finish", path="", value="", find=""),
+    ]
+    roles = SimpleNamespace(ask=lambda *_: Batch(progress="test", actions=actions))
+    ready, _, log = edit(roles, {}, files, before, [], None)
+    assert not ready and name in files and "npm" in log[-1]["error"] and "jsdom" in log[-1]["error"]
+    files["frontend/package.json"] = '{"devDependencies":{"jsdom":"26.1.0"}}'
+    assert edit(roles, {}, files, before, log, None)[0]

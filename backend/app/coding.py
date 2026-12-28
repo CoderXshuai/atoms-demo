@@ -14,7 +14,8 @@ from .workspace import CATALOG, allowed, hash_of, recipe, signature, summary, va
 
 TEST_ENVIRONMENT = (
     "Vitest 默认使用 Node，没有 window 或 document。纯逻辑测试使用默认环境。声明类型或修改应用不能提供 DOM。"
-    "测试 DOM 时先检查 frontend/package.json，缺少 jsdom 就用 npm 工具添加，"
+    "含 Hook 的组件禁止当作普通函数调用。静态结构测试使用 react-dom/server 的 renderToStaticMarkup。"
+    "交互测试需要 DOM 时先检查前端依赖，缺少 jsdom 就用 npm 工具添加，"
     "并在相应测试文件首行写 // @vitest-environment jsdom。"
     "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
     "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
@@ -241,6 +242,22 @@ def feedback(files, tool, old, windows):
     return "revision " + hash_of(new)[:12]
 
 
+def missing_dom_dependency(files):
+    package = json.loads(files.get("frontend/package.json", "{}"))
+    installed = set(package.get("dependencies", {})) | set(package.get("devDependencies", {}))
+    for name, text in files.items():
+        if name.startswith("frontend/src/") and name.endswith(
+            (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
+        ):
+            directive = re.search(
+                r"(?m)^[ \t]*(?://|/\*\*?|\*)[ \t]*@vitest-environment[ \t]+(jsdom|happy-dom)(?=\s|$)",
+                text,
+            )
+            if directive and directive[1] not in installed:
+                return name, directive[1]
+    return None
+
+
 def edit(roles, request, files, old, previous, check):
     direction = request.get("实施建议") or {}
     standalone = (
@@ -266,6 +283,7 @@ def edit(roles, request, files, old, previous, check):
         "可用工具": sorted(toolkit.register("ER", standalone)),
         "只读范例": {**toolkit.GUIDES, **{k: v[0] for k, v in CATALOG.items()}},
         "可核查的命令": toolkit.CHECKS,
+        "前端依赖": files.get("frontend/package.json", ""),
         "已有迁移摘要": {
             k: "\n".join(
                 s[:150]
@@ -349,6 +367,11 @@ def edit(roles, request, files, old, previous, check):
             toolkit.allow("ER", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
+            if not failed and tool.tool == "finish" and (missing := missing_dom_dependency(files)):
+                name, package = missing
+                reason = f"{name} 指定的 {package} 未安装。请先调用 npm 工具，path 填 {package}，保留测试和断言。"
+                observations.append(dict(tool="finish", path=name, error=reason))
+                failed = True
             if tool.tool == "finish":
                 ready = not failed
                 break

@@ -119,6 +119,15 @@ class Flow:
                 reason = str(e)
             elif isinstance(e, runtime.BuildError):
                 reason = "工程自检未通过，未送交 QA。请缩小修改范围后重试。"
+            elif type(e).__module__.startswith("openai"):
+                status = getattr(e, "status_code", None)
+                if status in (401, 403):
+                    reason = "模型服务拒绝访问，请检查服务端的接口授权和模型权限。"
+                elif status == 429:
+                    reason = "模型服务限流或额度不足。请稍后重试，已验收版本不受影响。"
+                else:
+                    code = f"（HTTP {status}）" if status else ""
+                    reason = f"模型请求未完成{code}。可重试本次任务，已保存的开发进度会继续使用。"
             elif type(e).__name__ in {"ValidationError", "JSONDecodeError", "ValueError"}:
                 reason = "模型返回的数据不符合项目约定，未变更当前版本。"
             elif "Sandbox" in type(e).__name__ or "Vercel" in type(e).__name__:

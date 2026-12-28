@@ -4,6 +4,7 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -182,13 +183,20 @@ class Agents:
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
 
     def ask(self, contract, instructions, data):
-        from openai import BadRequestError, pydantic_function_tool
+        from openai import (
+            APIConnectionError,
+            APIStatusError,
+            BadRequestError,
+            pydantic_function_tool,
+        )
 
         coding = contract.__name__ == "Batch"
         limit = 15500 if contract == Code or coding else 5200 if contract == ProjectPlan else 3600
         mode = os.getenv("ATOMS_TOOL_MODE", "auto")
         native = coding and mode != "structured" and not self.usage.get("structuredFallback")
-        for _ in range(2):
+        retried = False
+        # One bounded transport retry, independent of structured-tool negotiation.
+        for _ in range(3):
             model, budget, entry, started = meter.reserve(self, contract, limit)
             options = dict(
                 model=model,
@@ -245,6 +253,21 @@ class Agents:
                     )
                 ):
                     raise
+            except (APIConnectionError, APIStatusError) as exc:
+                status = getattr(exc, "status_code", None)
+                delay = getattr(getattr(exc, "response", None), "headers", {}).get("retry-after")
+                if (
+                    retried
+                    or (status is not None and status not in (408, 429) and status < 500)
+                    or getattr(exc, "code", None) == "insufficient_quota"
+                    or time.monotonic() - started > 45
+                    or (delay and (not delay.isdigit() or int(delay) > 4))
+                ):
+                    raise
+                # No tools have executed. Re-enter reserve so the retry is charged.
+                retried = True
+                time.sleep(max(1, int(delay or 2)))
+                continue
             finally:
                 meter.finish(self, entry, started, response.usage if response else None, budget)
             native = False

@@ -593,7 +593,16 @@ def create_app(config=None, *, start_worker=True):
             in ("code", "build", "backend_design", "script_design", "review")
             and not old.result.get("suite")
             and not old.repairs
-            and (old.result.get("stages") or old.result.get("_sealed"))
+            and (
+                old.result.get("stages")
+                or old.result.get("_sealed")
+                or (
+                    old.result.get("_phase") in ("code", "build")
+                    and old.result.get("_direction")
+                    and old.result.get("plan")
+                    and old.result.get("_step")
+                )
+            )
         ):
             # Keep stage evidence, rules, pre-freeze tests and content hashes on explicit retry.
             r.result = {
@@ -613,6 +622,9 @@ def create_app(config=None, *, start_worker=True):
                     "_pictures",
                 )
             }
+            if r.result.get("_phase") == "code" and not r.result.get("_design"):
+                # No valid design was returned before interruption. Ask QA alongside ER.
+                r.result.pop("_design", None)
             r.result.update(resumedFrom=old.id, _stage_step=0)
         db.add(r)
         db.flush()

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from . import toolkit
 from .agents import Intent
 from .runtime import BuildError
-from .workspace import CATALOG, allowed, hash_of, recipe, summary, validate
+from .workspace import CATALOG, allowed, hash_of, recipe, signature, summary, validate
 
 
 class Tool(BaseModel):
@@ -316,8 +316,9 @@ def edit(roles, request, files, old, previous, check):
         "command 的 path 只允许可核查的命令标识，运行包含该项的完整检查。多处 patch 可与 write 按顺序混排，冲突时本批次一起回滚。"
         "迁移仅允许新增表、带默认值的新列、兼容的索引。不准修改旧字段、清理已有数据或移除约束。看过的迁移修订号不必反复读取。"
         "read/search/diff 查看上下文，write 覆盖，patch 局部修改，delete 删除，reference 的 path 为模块名，npm 或 pip 的 path 是包名。"
-        "check 触发实际工程检查并返回结果，finish 后仍有最终编译自检。禁止更改测试目标。"
-        "frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
+        "一次 check 或 command 已实际运行全部工程检查，不要按子命令重复检查相同源码。功能完成后直接 finish，平台会在提交前独立构建。禁止更改测试目标。"
+        "frontend/index.html、工程配置、frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
+        "要设置页面标题请在 React 应用设置 document.title。只读模板文件不能用 write、patch 或 delete 修改。"
         "端到端和验收脚本由 QA 独立负责，禁止写 frontend/tests、配置、README.md 和浏览器脚本。工程自测仅在 backend/tests/*.py 或 frontend/src/*.test.ts 中编写。"
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"
         "前端 React19，frontend/src/App.tsx 默认导出 App，styles.css，lucide-react，本地 state，严格 TS。遵守计划的 data-test 与可见文案，测试交互用真实按钮。"
@@ -327,6 +328,9 @@ def edit(roles, request, files, old, previous, check):
         dialogue,
     )
     observations = []
+    # check and command both invoke the full build. Reuse only the last successful
+    # ER check on identical source. Sealing and the independent QA still run afresh.
+    checked = next((o.get("checked") for o in reversed(previous or []) if o.get("checked")), None)
     ready = False
     failed = False
     # Apply in order. A build is a deliberate checkpoint, never discard diagnostics.
@@ -346,10 +350,23 @@ def edit(roles, request, files, old, previous, check):
                     break
                 if rollback is not None:
                     rollback = files.copy()
-                check()
+                reused = checked == signature(files)
+                if not reused:
+                    check()
+                    checked = signature(files)
                 if rollback is not None:
                     rollback = files.copy()
-                value = toolkit.CHECKS.get(tool.path, "工程自检") + " 已通过"
+                observations.append(
+                    dict(
+                        tool=tool.tool,
+                        path=tool.path,
+                        checked=checked,
+                        reused=reused,
+                        result=("源码未变，沿用上次结果。" if reused else "")
+                        + "全量工程自检已通过，包括接口契约、前后端检查和挂载。阶段完成即可 finish。",
+                    )
+                )
+                continue
             elif tool.tool in ("npm", "pip"):
                 from .packages import add
 

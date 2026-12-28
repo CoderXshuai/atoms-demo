@@ -103,7 +103,11 @@ export function Preview({
     return id
   })
   const temp = useRef({ rows: [] as unknown[], rev: 0 })
-  const [mobile, setMobile] = useState(false)
+  const deviceKey = 'atoms.device.' + pid
+  const [mobile, setMobile] = useState(() => sessionStorage.getItem(deviceKey) === 'phone')
+  useEffect(() => {
+    sessionStorage.setItem(deviceKey, mobile ? 'phone' : 'desktop')
+  }, [deviceKey, mobile])
   const [pick, setPick] = useState(false)
   const [reload, refresh] = useState(0)
   const [full, fullscreen] = useState(false)
@@ -286,6 +290,7 @@ export function Preview({
         <button
           className={'icon ' + (!mobile ? 'selected' : '')}
           title="桌面预览"
+          aria-pressed={!mobile}
           onClick={() => setMobile(false)}
         >
           <Monitor />
@@ -293,6 +298,7 @@ export function Preview({
         <button
           className={'icon ' + (mobile ? 'selected' : '')}
           title="手机预览"
+          aria-pressed={mobile}
           onClick={() => setMobile(true)}
         >
           <Smartphone />

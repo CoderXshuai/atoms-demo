@@ -579,6 +579,7 @@ def perform(flow, parent):
                                         "tool": o.get("tool"),
                                         "path": o.get("path", "")[:180],
                                         "ok": "error" not in o,
+                                        **({"reused": True} if o.get("reused") else {}),
                                     }
                                     for o in observations
                                 ],

@@ -361,6 +361,10 @@ class Journal:
                     )
                     release(db, p, r, "blocked")
                     return
+                # A long first message is a provisional label only. Preserve later titles.
+                name = r.result.get("_direction", {}).get("title", "").strip()
+                if not p.version and name and p.title == r.text.strip().splitlines()[0][:32]:
+                    p.title = " ".join(name.split())[:32]
                 p.version += 1
                 # Project policy follows the Git commit. Discard the pending edit.
                 p.rules = ""

@@ -214,6 +214,80 @@ def inspect_surface():
     }
 
 
+def check_restored_model():
+    # Run the historical ORM in a separate sandbox process against the disposable clone.
+    command(
+        python,
+        "-c",
+        """
+from sqlalchemy import inspect, select
+from app import main, models
+from app.db import Base, engine
+with engine.connect() as conn:
+    inspector = inspect(conn)
+    for table in Base.metadata.sorted_tables:
+        actual = inspector.get_columns(table.name, schema=table.schema)
+        for field in actual:
+            name = field['name']
+            if name not in table.c:
+                if not any(field.get(k) for k in ('nullable', 'default', 'identity', 'computed')):
+                    raise ValueError('Old writes require a missing column default')
+            elif table.c[name].type._type_affinity is not field['type']._type_affinity:
+                raise ValueError('Incompatible historical column type')
+        # Bind old columns and exercise the driver, including its result processors.
+        conn.execute(select(table).limit(2)).fetchall()
+    conn.rollback()
+""",
+        at="backend",
+    )
+
+
+def existing_records(baseline, exercise=False):
+    """Compare original columns only, and exercise updates in a rolled-back transaction."""
+    from collections import Counter
+    from hashlib import sha256
+
+    from sqlalchemy import create_engine, inspect
+
+    if not baseline:
+        return {}
+    engine = create_engine(os.environ["DATABASE_URL"])
+    old = {}
+    try:
+        # The caller holds the promotion lock. This DB is restored from that exact snapshot.
+        with engine.connect() as connection:
+            quote = engine.dialect.identifier_preparer.quote_identifier
+            for name, columns in baseline.items():
+                table = quote(name)
+                projection = ",".join(quote(c) for c in columns)
+                if not projection:
+                    continue
+                rows = connection.exec_driver_sql(
+                    f"SELECT row_to_json(r)::text FROM (SELECT {projection} FROM {table}) AS r"
+                )
+                old[name] = Counter(sha256(row[0].encode()).digest() for row in rows)
+                if exercise:
+                    writable = next(
+                        (
+                            col["name"]
+                            for col in inspect(connection).get_columns(name)
+                            if col["name"] in columns
+                            and not col.get("computed")
+                            and not col.get("identity")
+                        ),
+                        None,
+                    )
+                    if writable:
+                        field = quote(writable)
+                        connection.exec_driver_sql(
+                            f"UPDATE {table} SET {field}={field} WHERE ctid IN (SELECT ctid FROM {table} LIMIT 1)"
+                        )
+            connection.rollback()
+    finally:
+        engine.dispose()
+    return old
+
+
 def run(data):
     action = data["action"]
     project(data["files"])
@@ -284,12 +358,15 @@ def run(data):
             }
         }
     init(data.get("snapshot"))
+    baseline = data.get("baseline", {}) if action == "upgrade" and data.get("snapshot") else {}
+    before = existing_records(baseline)
     at = "backend"
     if action != "invoke" or not data.get("snapshot"):
         if not data.get("restore"):
             command(python, "-m", "alembic", "upgrade", "head", at=at)
             command(python, "-m", "alembic", "check", at=at)
         else:
+            check_restored_model()
             command(
                 python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_boot.py", at=at
             )
@@ -429,7 +506,16 @@ def run(data):
                     for k, v in schema[t].items():
                         if not v[1] and not v[2] and (k not in cols or cols[k][1] or cols[k][2]):
                             raise ValueError("Old writes need a default for " + t + "." + k)
-            return {"snapshot": dump(), "schema": schema}
+            preserved = dump()
+            after = existing_records(baseline, exercise=True)
+            if any(not rows <= after.get(t, {}) for t, rows in before.items()):
+                raise ValueError("Migration changed or removed existing records")
+            return {
+                "snapshot": preserved,
+                "schema": schema,
+                "preservedRows": sum(x.total() for x in before.values()),
+                "verifiedTables": list(after),
+            }
         if action == "qa":
             import probe
 

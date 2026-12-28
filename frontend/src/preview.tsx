@@ -133,7 +133,7 @@ export function Preview({
       const target = frame.current?.contentWindow
       if (!target || event.source !== target || event.origin !== 'null' || !event.data) return
       const data = event.data
-      if(data.type==='atoms:clean' && data.nonce===nonce && !locked)protect(0)
+      if (data.type === 'atoms:clean' && data.nonce === nonce && !locked) protect(0)
       if (data.type === 'atoms:dirty' && data.nonce === nonce && snap.number > 0 && !locked)
         protect(snap.number)
       if (locked && (data.type === 'atoms:records' || data.type === 'atoms:invoke')) {

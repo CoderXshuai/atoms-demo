@@ -22,7 +22,7 @@
     {"source":"/api/runs/:path*", "destination":"/api/index.py"},
     {"source":"/api/internal/:path*", "destination":"/api/index.py"},
     {"source":"/api/session", "destination":"/api/index.py"},
-    {"source":"/api/preferences", "destination":"/api/index.py"},
+    {"source":"/api/preferences/:path*", "destination":"/api/index.py"},
     {"source":"/p/:id","destination":"/index.html"}
   ],
   "headers": [

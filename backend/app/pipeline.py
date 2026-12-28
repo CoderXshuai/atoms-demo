@@ -48,7 +48,16 @@ def verdict(rows, prior, repairs):
     if prior:
         old = {x["title"] for x in prior[-1]["checks"] if not x["passed"]}
         if not failing < old:
-            return "stop"
+            # A script that now reaches a later business assertion has fresh evidence.
+            prior_failures = {x["title"]: x for x in prior[-1]["checks"] if not x["passed"]}
+
+            def depth(row):
+                return sum("断言通过" in s for s in row.get("observations", []))
+
+            if failing != old or not any(
+                depth(x) > depth(prior_failures[x["title"]]) for x in rows if not x["passed"]
+            ):
+                return "stop"
     return "repair"
 
 
@@ -505,6 +514,17 @@ def perform(flow, parent):
                         dispatch="design",
                         details={"_design": design},
                     )
+            progress = signature([signature(files), observations])
+            repeats = state.get("_noProgress", 0) + 1 if state.get("_progress") == progress else 0
+            if not ready and repeats >= 2:
+                return update(
+                    "ER",
+                    "no_progress",
+                    "三次工具执行没有新证据，保留检查点。",
+                    "blocked",
+                    dispatch=f"engineering-{attempt}-{step}",
+                    checkpoint=checkpoint(),
+                )
             if update(
                 "ER",
                 "tools",
@@ -514,6 +534,26 @@ def perform(flow, parent):
                 checkpoint=checkpoint(),
                 details={
                     "_step": step + 1,
+                    "_progress": progress,
+                    "_noProgress": repeats,
+                    "toolHistory": (
+                        state.get("toolHistory", [])
+                        + [
+                            {
+                                "step": step + 1,
+                                "attempt": attempt,
+                                "stage": stage["id"] if stage else None,
+                                "actions": [
+                                    {
+                                        "tool": o.get("tool"),
+                                        "path": o.get("path", "")[:180],
+                                        "ok": "error" not in o,
+                                    }
+                                    for o in observations
+                                ],
+                            }
+                        ]
+                    )[-70:],
                     "_stage_step": state.get("_stage_step", step) + 1,
                     "_observations": observations,
                     "_tool_errors": (

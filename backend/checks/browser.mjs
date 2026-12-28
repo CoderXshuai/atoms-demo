@@ -21,11 +21,15 @@ function compare(c, actual) {
   if (!c.contains) return actual === c.expected
   // Compare explicit table columns as one contiguous row. Never join different rows.
   if (c.expected.includes('｜') && actual.includes('\t')) {
-    const wanted=c.expected.split('｜').map(v=>v.replace(/\s+/g,''))
-    if (wanted.every(Boolean) && actual.split('\n').some(line=>{
-      const cells=line.split('\t').map(v=>v.replace(/\s+/g,''))
-      return cells.some((_,i)=>wanted.every((s,j)=>cells[i+j]===s))
-    })) return true
+    const wanted = c.expected.split('｜').map((v) => v.replace(/\s+/g, ''))
+    if (
+      wanted.every(Boolean) &&
+      actual.split('\n').some((line) => {
+        const cells = line.split('\t').map((v) => v.replace(/\s+/g, ''))
+        return cells.some((_, i) => wanted.every((s, j) => cells[i + j] === s))
+      })
+    )
+      return true
   }
   // Preserve a boundary between adjacent numbers, including separate lines of a list.
   const normalize = (value) => value.replace(/(\d)\s+(?=\d)/g, '$1\u0001').replace(/\s+/g, '')
@@ -183,29 +187,35 @@ try {
           await el.waitFor({ state: 'visible' })
           // Async option lists may be empty between the write and its refresh.
           let option
-          for(let j=0;j<40 && !option;j++){
-            option=await el.evaluate((node, value)=>{
-              const items=Array.from(node.options).filter(o=>!o.disabled)
-              const numeric=items.filter(o=>o.value===value)
-              const labels=items.filter(o=>o.label===value)
-              if(numeric.length===1)return {value}
-              if(!numeric.length && labels.length===1)return {label:value}
+          for (let j = 0; j < 40 && !option; j++) {
+            option = await el.evaluate((node, value) => {
+              const items = Array.from(node.options).filter((o) => !o.disabled)
+              const numeric = items.filter((o) => o.value === value)
+              const labels = items.filter((o) => o.label === value)
+              if (numeric.length === 1) return { value }
+              if (!numeric.length && labels.length === 1) return { label: value }
               return null
-            },s.value)
-            if(!option)await page.waitForTimeout(100)
+            }, s.value)
+            if (!option) await page.waitForTimeout(100)
           }
-          if(!option)throw Error('locator.selectOption: no unique enabled option')
+          if (!option) throw Error('locator.selectOption: no unique enabled option')
           await el.selectOption(option)
-        } else if (s.action === 'wait' && s.value.includes('｜')) {
+        } else if (s.action === 'wait') {
           let matched = false
-          for(let j=0; j<36 && !matched; j++){
-            const visible=await el.evaluateAll(nodes=>nodes.filter(n=>n.checkVisibility({opacityProperty:true,visibilityProperty:true})).map(n=>n.innerText))
-            matched=visible.some(text=>compare({contains:true,expected:s.value},text))
-            if(!matched)await page.waitForTimeout(100)
+          for (let j = 0; j < 36 && !matched; j++) {
+            const visible = await el.evaluateAll((nodes) =>
+              nodes
+                .filter((n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+                .map((n) => n.innerText),
+            )
+            matched = visible.some(
+              (text) => !s.value || compare({ contains: true, expected: s.value }, text),
+            )
+            if (!matched) await page.waitForTimeout(100)
           }
-          if(!matched)throw Error('No visible row matched the requested columns')
-        } else if (s.action === 'wait') await el.filter({ hasText: s.value }).first().waitFor()
-        else throw Error('Unsupported action')
+          if (!matched)
+            throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
+        } else throw Error('Unsupported action')
       }
       const targets = c.selector ? page.locator(c.selector).first() : find(c.target)
       // A text assertion can refer to one row in a repeated list. Keep actions
@@ -302,7 +312,7 @@ try {
     } catch (e) {
       failed = true
       actual = e.message.split('\n').slice(0, 4).join(' ').slice(0, 240)
-      if (/Timeout|strict mode violation/.test(actual)) category = 'locator'
+      if (/Timeout|strict mode violation|locator\.selectOption/.test(actual)) category = 'locator'
     } finally {
       await page.close()
     }

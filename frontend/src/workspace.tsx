@@ -309,6 +309,48 @@ function Reports({ job }: { job: Job }) {
           {usage.output_tokens.toLocaleString()} tokens
         </p>
       )}
+      {usage?.roles && (
+        <details>
+          <summary>角色用量 · 工具调用 {usage.tools || 0} 次</summary>
+          {Object.entries(usage.roles).map(([name, x]) => (
+            <p key={name}>
+              {name} · {x.model} · {x.calls} 次 · {x.seconds} 秒 · {x.input_tokens + x.output_tokens} tokens
+            </p>
+          ))}
+        </details>
+      )}
+      {job.result.retryEvidence && (
+        <p>
+          复验原提交 {job.result.retryEvidence.commit.slice(0, 10)} · 冻结测试集{' '}
+          {job.result.retryEvidence.suiteId.slice(0, 10)}
+        </p>
+      )}
+      {!!job.result.toolHistory?.length && (
+        <details>
+          <summary>工具执行明细</summary>
+          {job.result.toolHistory.map((h, i) => (
+            <div key={i}>
+              <b>
+                {h.attempt ? '返修 ' + h.attempt : '开发'} · 步骤 {h.step}
+              </b>
+              {h.actions.map((a, j) => (
+                <p key={j}>
+                  {a.ok ? '通过' : '中断'} · {a.tool} {a.path}
+                </p>
+              ))}
+            </div>
+          ))}
+        </details>
+      )}
+      {job.result.rulesRevision && (
+        <p>
+          项目规则 {job.result.rulesRevision.slice(0, 10)} · 个人偏好{' '}
+          {job.result.preferenceRevision?.slice(0, 10)}
+        </p>
+      )}
+      {job.result.database?.preservedRows != null && !!job.result.database.verifiedTables?.length && (
+        <p>迁移核验 · 保留 {job.result.database.preservedRows} 条原记录</p>
+      )}
       {job.result.buildSeconds != null && (
         <p>
           工程检查 {job.result.buildSeconds} 秒 · 数据库就绪 {job.result.database?.elapsed ?? '—'} 秒

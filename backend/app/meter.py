@@ -30,8 +30,11 @@ def reserve(agent, contract, limit):
         u = agent.usage
         total = totals([getattr(agent, "prior", {}), u])
         remaining = min(78000 - u["output_tokens"], 156000 - total["output_tokens"])
+        remaining -= getattr(agent, "_pending_tokens", 0)
         if u["calls"] >= 28 or total["calls"] >= 56 or remaining < 128:
             raise ValueError("Model budget exceeded")
+        limit = min(limit, remaining)
+        agent._pending_tokens = getattr(agent, "_pending_tokens", 0) + limit
         u["calls"] += 1
         by_role = u.setdefault("roles", {})
         entry = by_role.setdefault(role, dict(calls=0, seconds=0, input_tokens=0, output_tokens=0))
@@ -40,8 +43,9 @@ def reserve(agent, contract, limit):
     return model, min(remaining, limit), entry, time.monotonic()
 
 
-def finish(agent, entry, start, usage):
+def finish(agent, entry, start, usage, limit):
     with agent.lock:
+        agent._pending_tokens -= limit
         entry["seconds"] = round(entry["seconds"] + time.monotonic() - start, 2)
         if usage:
             for key in ("input_tokens", "output_tokens"):

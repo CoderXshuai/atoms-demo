@@ -299,3 +299,111 @@ def test_three_stage_recovery_and_reject_stale_report(tmp_path, monkeypatch):
             assert db.get(Assignment, (rid, "qa-1-0")).evidence["reportId"] == signature(
                 r.result["reports"][-1]
             )
+
+
+def test_capabilities_and_atomic_patch_groups():
+    from types import SimpleNamespace
+
+    from app import coding, toolkit
+    from app.workspace import base
+
+    files = base()
+    before = dict(files)
+    assert "write" not in toolkit.register("QA")
+    assert "reference" not in toolkit.register("ER", True)
+    assert "Trend" in toolkit.guide("dashboard")
+    assert "button" in toolkit.guide("landing")
+    with pytest.raises(ValueError):
+        toolkit.guide("../../config")
+    with pytest.raises(ValueError):
+        toolkit.allow("Leader", "write")
+    path = "frontend/src/styles.css"
+    actions = [
+        dict(tool="patch", path=path, find=files[path], value="body {color:maroon}"),
+        dict(tool="patch", path="frontend/src/App.tsx", find="absent-marker", value="ok"),
+        dict(tool="finish", path="", find="", value=""),
+    ]
+    roles = SimpleNamespace(ask=lambda *_: coding.Batch(progress="修改", actions=actions))
+    ready, _, obs = coding.edit(roles, {}, files, before, [], None)
+    assert not ready and files == before and obs[0]["path"].endswith("App.tsx")
+    actions[1]["find"] = files["frontend/src/App.tsx"]
+    assert coding.edit(roles, {}, files, before, [], None)[0]
+    assert files[path] == "body {color:maroon}" and files["frontend/src/App.tsx"] == "ok"
+
+
+def test_persistent_rules_are_explicit_and_bound_to_project():
+    from app.toolkit import project_rules
+
+    start = "# Rules"
+    assert project_rules(start, "本次只改标题。") == start
+    assert project_rules(start, "是否今后都要删除记录？") == start
+    request = "请今后商品全部逻辑删除。标题先保持原样。"
+    new = project_rules(start, request)
+    assert "商品全部逻辑删除" in new and "标题" not in new
+    assert project_rules(new, request) == new
+
+
+def test_role_budget_counts_inflight_and_prior_attempts(monkeypatch):
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from app import meter
+    from app.coding import Batch
+
+    monkeypatch.setenv("ATOMS_ER_MODEL", "model-er")
+    a = SimpleNamespace(
+        lock=Lock(),
+        config=SimpleNamespace(openai_model="fallback"),
+        prior={"calls": 32, "output_tokens": 78000},
+        usage={"calls": 1, "input_tokens": 4, "output_tokens": 77840},
+    )
+    model, limit, entry, start = meter.reserve(a, Batch, 1000)
+    assert model == "model-er" and limit == 160
+    with pytest.raises(ValueError, match="budget"):
+        meter.reserve(a, Batch, 1000)
+    meter.finish(a, entry, start, SimpleNamespace(input_tokens=1, output_tokens=10), limit)
+    assert entry["calls"] == 1 and a.usage["roles"]["ER"]["input_tokens"] == 1
+    a.prior["calls"] = 54
+    with pytest.raises(ValueError, match="budget"):
+        meter.reserve(a, Batch, 500)
+
+
+def test_one_additional_repair_requires_improved_evidence():
+    first = dict(
+        title="账单核对", passed=False, category="business", observations=["第 2 行断言通过"]
+    )
+    second = {**first, "observations": ["第 2 行断言通过", "第 4 行断言通过"]}
+    history = [{"checks": [first]}]
+    assert pipeline.verdict([first], history, 1) == "stop"
+    assert pipeline.verdict([second], history, 1) == "repair"
+    assert pipeline.verdict([second], history, 2) == "limit"
+
+
+def test_preference_history_is_private_and_idempotent(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    cfg = Settings(
+        _env_file=None, data_dir=tmp_path, database_url="", hosted=False, secure_cookie=False
+    )
+    app = create_app(cfg, start_worker=False)
+    with TestClient(app, headers={"X-Atoms-Client": "workbench"}) as c:
+        c.get("/api/session")
+        for rule in ["blue", "blue", "green"]:
+            assert c.put("/api/preferences", json={"rules": rule}).status_code == 200
+        rows = c.get("/api/preferences/history").json()
+        assert [(x["revision"], x["rules"]) for x in rows] == [(2, "green"), (1, "blue")]
+        c.cookies.clear()
+        c.get("/api/session")
+        assert c.get("/api/preferences/history").json() == []
+
+
+def test_bounded_id_accumulation():
+    src = """items=get("stock")
+seen=[]
+for row in items["data"]:
+    seen=seen+[row["id"]]
+assert sorted(seen)==[1,2]"""
+    runner = Runner(program(src), lambda *args: dict(code=200, data=[{"id": 2}, {"id": 1}]), None)
+    assert runner.run()[1] == "pass"

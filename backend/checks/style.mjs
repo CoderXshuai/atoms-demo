@@ -7,7 +7,17 @@ const studio = process.argv.includes('--studio')
 const ts = createRequire(resolve(studio ? 'frontend/package.json' : '../template/package.json'))(
   'typescript',
 )
-const { source, line, col, ui_id, file: sourceFile, tag, color, font_size, replacement } = JSON.parse(readFileSync(0, 'utf8'))
+const {
+  source,
+  line,
+  col,
+  ui_id,
+  file: sourceFile,
+  tag,
+  color,
+  font_size,
+  replacement,
+} = JSON.parse(readFileSync(0, 'utf8'))
 if (color && !/^#[a-f0-9]{6}$/i.test(color)) throw Error('Not a hex color')
 if (font_size && (!Number.isInteger(font_size) || font_size < 9 || font_size > 120))
   throw Error('Invalid size')
@@ -17,16 +27,28 @@ const props = [color ? 'color:"' + color + '"' : '', font_size ? 'fontSize:' + f
 const file = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 function locator(file, fileName) {
   const seen = new Map()
-  return node => {
+  return (node) => {
     const tag = node.tagName.getText(file)
-    const attr = node.attributes.properties.find(a => ts.isJsxAttribute(a) && ['data-ui','data-test','id'].includes(a.name.getText(file)) && a.initializer && ts.isStringLiteral(a.initializer))
+    const attr = node.attributes.properties.find(
+      (a) =>
+        ts.isJsxAttribute(a) &&
+        ['data-ui', 'data-test', 'id'].includes(a.name.getText(file)) &&
+        a.initializer &&
+        ts.isStringLiteral(a.initializer),
+    )
     const base = fileName + '/' + tag + '/' + (attr?.initializer.text || '')
     const n = seen.get(base) || 0
-    seen.set(base, n+1)
-    return 'ui-' + createHash('sha256').update(base + '/' + n).digest('hex').slice(0,16)
+    seen.set(base, n + 1)
+    return (
+      'ui-' +
+      createHash('sha256')
+        .update(base + '/' + n)
+        .digest('hex')
+        .slice(0, 16)
+    )
   }
 }
-const identify = locator(file,sourceFile?.replace(/^frontend\//,'') || '')
+const identify = locator(file, sourceFile?.replace(/^frontend\//, '') || '')
 let patch
 function visit(node) {
   if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -38,7 +60,8 @@ function visit(node) {
       if (replacement != null) {
         const children = ts.isJsxElement(node.parent) ? node.parent.children : []
         const text = children[0]
-        const literal = text && ts.isJsxExpression(text) && text.expression && ts.isStringLiteral(text.expression)
+        const literal =
+          text && ts.isJsxExpression(text) && text.expression && ts.isStringLiteral(text.expression)
         if (children.length !== 1 || (!ts.isJsxText(text) && !literal))
           throw Error('Dynamic or nested children must be preserved')
         patch = [text.pos, text.end, '{' + JSON.stringify(replacement) + '}']

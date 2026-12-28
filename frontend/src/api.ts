@@ -47,12 +47,36 @@ export type Run = {
     sourceEvidence?: string
     restoredFrom?: number
     buildSeconds?: number
-    database?: { tables: string[]; elapsed: number; revision: number }
+    database?: {
+      tables: string[]
+      elapsed: number
+      revision: number
+      preservedRows?: number
+      verifiedTables?: string[]
+    }
     reproduction?: Check[]
     inconclusive?: Check[]
     draft?: string
     stagePreview?: string
-    usage?: { input_tokens: number; output_tokens: number; calls: number }
+    usage?: {
+      input_tokens: number
+      output_tokens: number
+      calls: number
+      tools?: number
+      roles?: Record<
+        string,
+        { seconds: number; model: string; calls: number; input_tokens: number; output_tokens: number }
+      >
+    }
+    retryEvidence?: { run: string; candidate: string; commit: string; suiteId: string }
+    toolHistory?: {
+      stage?: number
+      step: number
+      attempt: number
+      actions: { tool: string; path: string; ok: boolean }[]
+    }[]
+    rulesRevision?: string
+    preferenceRevision?: string
     stages?: {
       id: number
       title: string

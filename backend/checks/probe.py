@@ -131,7 +131,10 @@ def scenario(case, api):
             row["field"] = req["field"]
             try:
                 for part in req["field"].split("."):
-                    value = value[int(part)] if isinstance(value, list) else value[part]
+                    if isinstance(value, list) and part == "length":
+                        value = len(value)
+                    else:
+                        value = value[int(part)] if isinstance(value, list) else value[part]
                 row["value"] = value
             except (KeyError, IndexError, TypeError, ValueError):
                 row["missing"] = True

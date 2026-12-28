@@ -94,6 +94,8 @@ def upgrade(db, config, p, artifact, files, restore=False):
         "tables": list(current.tables),
         "elapsed": result["elapsed"],
         "revision": current.writes,
+        "preservedRows": result.get("preservedRows"),
+        "verifiedTables": result.get("verifiedTables", []),
     }
 
 

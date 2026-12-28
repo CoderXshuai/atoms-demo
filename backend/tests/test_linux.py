@@ -47,6 +47,16 @@ def downgrade():
     op.drop_column("entries","priority")
 """
     upgraded = execute(cfg, new, "upgrade", baseline=db["schema"], snapshot=updated["snapshot"])
+    assert upgraded["preservedRows"] == 2 and "entries" in upgraded["verifiedTables"]
+    destructive = {
+        **new,
+        change: new[change].replace(
+            "def upgrade():",
+            "def upgrade():\n    op.execute(\"UPDATE entries SET title='corrupted'\")",
+        ),
+    }
+    with pytest.raises(BuildError, match="Migration changed or removed"):
+        execute(cfg, destructive, "upgrade", baseline=db["schema"], snapshot=updated["snapshot"])
     current = invoke(new, upgraded)
     assert current["reads"][0]["data"]["ok"]
     assert [(row["title"], row["priority"]) for row in current["data"]] == [
@@ -61,6 +71,19 @@ def downgrade():
         snapshot=upgraded["snapshot"],
         restore=True,
     )
+    with pytest.raises(BuildError, match="historical column type"):
+        mismatch = dict(files)
+        mismatch["backend/app/collection.py"] = mismatch["backend/app/collection.py"].replace(
+            "notes:Mapped[str]", "notes:Mapped[int]"
+        )
+        execute(
+            cfg,
+            mismatch,
+            "upgrade",
+            baseline=upgraded["schema"],
+            snapshot=upgraded["snapshot"],
+            restore=True,
+        )
     latest = invoke(files, restored, "POST", dict(title="legacy"))
     assert len(invoke(files, latest)["data"]) == 3
     broken = {**new, change: new[change].replace(',server_default="0"', "")}

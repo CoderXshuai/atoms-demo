@@ -90,3 +90,27 @@ def test_finish_keeps_edits_and_requests_the_missing_test_dependency():
     assert not ready and name in files and "npm" in log[-1]["error"] and "jsdom" in log[-1]["error"]
     files["frontend/package.json"] = '{"devDependencies":{"jsdom":"26.1.0"}}'
     assert edit(roles, {}, files, before, log, None)[0]
+
+
+def test_qa_rejects_impossible_script_observations_before_freezing():
+    from app.acceptance import Programs, TestProgram, compile_programs
+
+    surface = {"routes": {"GET items": {}}, "tables": {}}
+
+    def compile_check(source):
+        programs = Programs(scripts=[TestProgram(title="检查记录", rules=[1], source=source)])
+        return compile_programs(programs, surface, ["核对记录"])
+
+    no_table = "r = get('items')\nassert len(r['data']) == count('sqlite_master')"
+    with pytest.raises(ValueError, match="无业务表"):
+        compile_check(no_table)
+    assert compile_check("r = get('items')\nassert r['data'] == []")
+    surface["tables"] = {"items": {"name": "text"}}
+    with pytest.raises(ValueError, match="禁止系统表"):
+        compile_check(no_table)
+    with pytest.raises(ValueError, match="字段"):
+        compile_check("r = get('items')\nassert len(r['data']) == count('items', {'cost': 5})")
+    with pytest.raises(ValueError, match="业务路径"):
+        compile_check("r = post('hidden', {})\nassert r['data'] == []")
+    good = "r = get('items')\nassert len(r['data']) == count('items')"
+    assert compile_check(good)[0]["source"] == good

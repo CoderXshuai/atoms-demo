@@ -431,7 +431,7 @@ def compile_programs(programs, surface, criteria):
 
     cases = []
     for p in programs.scripts:
-        validate(p.source)
+        validate(p.source, surface=surface)
         cases.append(
             dict(
                 kind="script",
@@ -468,6 +468,7 @@ def scripts(roles, goal, plan, surface, files, existing, prior=()):
         "只可通过 get('path') 或 post('path',dict_literal)、put、patch、delete 请求业务接口，去掉/api/。"
         "响应格式为 {'status':HTTP状态码,'data':JSON响应体}，用 r['data']['id'] 访问，动态路径用 'items/'+str(item_id)。"
         "数据库 count('实际表名',{'列名':值}) 返回匹配记录数，count('表名') 为整表。首次写入前可保存计数作差。"
+        "只允许观察实际接口 tables 列出的 PostgreSQL 业务表与字段，禁止系统表。tables 为空时不可用 count，改用真实请求与业务字段断言。"
         "若应用采用 Cookie 登录，post('auth/register',body,'a') 后 get('products',None,'a') 自动复用该模拟会话，其他账号用不同名字，最多6个。不要自行从正文提取 Cookie。"
         "响应返回 token 时多身份使用 identify('a',r['data']['token']) 仅保存临时令牌，然后 get('path',None,'a') 或 post('path',body,'a')。"
         "每个脚本最多24次请求、24轮数据库查询，循环中的调用按实际次数计入。每个循环上限32次，必须 assert 真实返回的业务字段或数据变化，不能只断言 HTTP 状态。"

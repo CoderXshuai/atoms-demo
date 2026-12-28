@@ -65,7 +65,7 @@ ALLOWED = (
 )
 
 
-def validate(source):
+def validate(source, *, surface=None):
     if not isinstance(source, str) or not 10 <= len(source) <= 5000:
         raise ValueError("脚本长度无效")
     try:
@@ -98,6 +98,8 @@ def validate(source):
                 or node.func.id not in REQUESTS | set(PRIMITIVES) | {"count", "range", "identify"}
             ):
                 raise ValueError("只能调用授权函数，使用位置参数")
+            if surface is not None:
+                check_surface(node, surface)
             calls.add(node.func.id)
         if isinstance(node, ast.Constant):
             bound(node.value)
@@ -116,6 +118,32 @@ def validate(source):
         if isinstance(node, ast.Compare) and ast.dump(node.left) == ast.dump(node.comparators[0]):
             raise ValueError("不接受把实际值与其自身比较")
     return tree
+
+
+def check_surface(call, surface):
+    """Reject impossible observations before freeze. Dynamic values stay runtime-checked."""
+    name = call.func.id
+    args = call.args
+    if name == "count":
+        tables = surface["tables"]
+        if not tables:
+            raise ValueError("当前项目无业务表，禁止 count。请断言真实接口业务字段。")
+        if len(args) not in (1, 2):
+            raise ValueError("count 需要业务表名和可选的列值字典")
+        if isinstance(args[0], ast.Constant):
+            table = args[0].value
+            if table not in tables:
+                raise ValueError("count 只能查询已列出的业务表，禁止系统表或猜测表名")
+            if len(args) == 2 and isinstance(args[1], ast.Dict):
+                for key in args[1].keys:
+                    if isinstance(key, ast.Constant) and key.value not in tables[table]:
+                        raise ValueError("count 只能筛选业务表已列出的字段")
+    if name in REQUESTS:
+        if not 1 <= len(args) <= 3 or (
+            isinstance(args[0], ast.Constant)
+            and not path_allowed(args[0].value, name.upper(), surface["routes"])
+        ):
+            raise ValueError("只能调用已列出的业务路径及方法，去掉 /api/ 前缀")
 
 
 def bound(x):

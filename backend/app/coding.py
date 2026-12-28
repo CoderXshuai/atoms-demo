@@ -17,6 +17,7 @@ TEST_ENVIRONMENT = (
     "含 Hook 的组件禁止当作普通函数调用。静态结构测试使用 react-dom/server 的 renderToStaticMarkup。"
     "交互测试需要 DOM 时先检查前端依赖，缺少 jsdom 就用 npm 工具添加，"
     "并在相应测试文件首行写 // @vitest-environment jsdom。"
+    "引入测试库须先用 npm 补齐所有直接依赖。用 Testing Library 时显式 afterEach(cleanup)，避免用例间残留 DOM。"
     "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
     "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
 )
@@ -367,10 +368,14 @@ def edit(roles, request, files, old, previous, check):
             toolkit.allow("ER", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
-            if not failed and tool.tool == "finish" and (missing := missing_dom_dependency(files)):
+            if (
+                not failed
+                and tool.tool in ("finish", "check", "command")
+                and (missing := missing_dom_dependency(files))
+            ):
                 name, package = missing
                 reason = f"{name} 指定的 {package} 未安装。请先调用 npm 工具，path 填 {package}，保留测试和断言。"
-                observations.append(dict(tool="finish", path=name, error=reason))
+                observations.append(dict(tool=tool.tool, path=name, error=reason))
                 failed = True
             if tool.tool == "finish":
                 ready = not failed

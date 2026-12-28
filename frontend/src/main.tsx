@@ -187,10 +187,20 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
   useEffect(() => {
     if (selection) ref.current?.focus()
   }, [selection])
+  const suggestion = useRef<{ text: string; draft: string } | null>(null)
   useEffect(() => {
+    const previous = suggestion.current
+    const current = ref.current?.value || ''
     if (initial) {
+      suggestion.current = {
+        text: initial,
+        draft: current === previous?.text ? previous.draft : current === initial ? '' : current,
+      }
       setValue(initial)
       ref.current?.focus()
+    } else if (previous) {
+      if (current === previous.text) setValue(previous.draft)
+      suggestion.current = null
     }
   }, [initial])
   async function send() {
@@ -215,7 +225,9 @@ export function Composer({ selection, clear, active, initial, rules, after }: Pr
             (/颜色|背景|字号|字体|文案|改成|边距/.test(value) &&
               !/(逻辑|点击|功能|交互|保存|计算|操作)/.test(value))),
       })
-      setValue('')
+      const previous = suggestion.current
+      suggestion.current = null
+      setValue(previous?.text === value ? previous.draft : '')
       setAmend(false)
       clear?.()
       after?.()

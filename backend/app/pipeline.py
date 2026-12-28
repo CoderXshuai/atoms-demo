@@ -207,11 +207,17 @@ def perform(flow, parent):
     def custom_creation():
         return not parent and state.get("_direction", {}).get("strategy") == "custom"
 
+    def retained_checks():
+        removed = state["plan"].get("replaced_expectations", [])
+        return [c for i, c in enumerate(job["previous"], 1) if i not in removed]
+
     def qa_design(after=False):
         if not needs_model:
             return []
         commerce = "console" in json.loads(files["project.json"])["modules"]
         req = {"用户": ctx["用户"], "计划": state["plan"], "规则": files["AGENTS.md"]}
+        if job["previous"]:
+            req["稳定版仍生效的场景"] = [c["title"] for c in retained_checks()][:40]
         if after:
             req.update(coding.context(files))
             req["关联代码"] = coding.toolkit.retrieve(files, ctx["用户"], "QA")
@@ -763,6 +769,12 @@ def perform(flow, parent):
                     surface,
                     state["_direction"],
                     state.get("_design", []),
+                    retained_checks(),
+                    any(
+                        re.search(r"cookie|session", body, re.I)
+                        for path, body in files.items()
+                        if path.startswith("backend/") and path.endswith(".py")
+                    ),
                 )
             except ExecutionError as exc:
                 return update(
@@ -791,6 +803,7 @@ def perform(flow, parent):
                     surface,
                     files,
                     state.get("_backend_checks", []),
+                    retained_checks(),
                 )
             except ExecutionError as exc:
                 return update(
@@ -841,8 +854,7 @@ def perform(flow, parent):
                         return update(
                             "QA", "missing_checks", message, "blocked", details={"error": message}
                         )
-                removed = state["plan"].get("replaced_expectations", [])
-                prior = [c for i, c in enumerate(job["previous"], 1) if i not in removed]
+                prior = retained_checks()
                 if static:
                     props = {(c["selector"], c.get("property")) for c in state.get("_visual", [])}
                     prior = [

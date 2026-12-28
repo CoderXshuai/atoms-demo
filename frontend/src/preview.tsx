@@ -5,7 +5,7 @@ import { api, useApp, type Target, type Snapshot } from './api'
 // This script observes the preview. It cannot call platform commands or receive credentials.
 const bridge = String.raw`<script>
 (()=>{
- let enabled=false,hover,picked,old
+ let enabled=false,hover,picked,old,undo
  const touched=new Set()
  function reconcile(){
    if(!touched.size)return
@@ -22,6 +22,20 @@ const bridge = String.raw`<script>
  addEventListener('change',dirty,true)
  const pending=new Map()
  const nonce='__PREVIEW_CHANNEL__'
+ // Keep the frame in the host hit-test tree from its first layout. Reveal
+ // application controls only after the child has produced its own surface.
+ const curtain=document.createElement('style')
+ curtain.textContent='html body{visibility:hidden!important;pointer-events:none!important}'
+ document.head.append(curtain)
+ const reveal=()=>{
+   if(!curtain.isConnected)return
+   curtain.remove()
+   parent.postMessage({type:'atoms:painted',nonce},'*')
+ }
+ setTimeout(reveal,3500)
+ addEventListener('load',()=>{
+   requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(reveal,180)))
+ },{once:true})
  if('__STUDIO__'==='yes'){
    // Concurrent reads from a render share a single database checkpoint.
    const reads=new Map()
@@ -53,12 +67,40 @@ const bridge = String.raw`<script>
     })
    }
  }
+ function revert(){
+   undo?.()
+   undo=null
+ }
+ function trial({color,font_size,replacement}){
+   revert()
+   if(!picked?.isConnected)return
+   // Change one property at a time. A render by the app always takes precedence.
+   const node=picked.firstChild
+   if(replacement&&typeof replacement==='string'&&replacement.length<=150&&node?.nodeType===3&&!node.nextSibling){
+     const initial=node.data
+     node.data=replacement
+     undo=()=>{if(node.data===replacement)node.data=initial}
+     return
+   }
+   const attr=/^#[a-f0-9]{6}$/i.test(color)?'color':
+     Number.isInteger(font_size)&&font_size>=9&&font_size<=120?'font-size':''
+   if(!attr)return
+   const style=picked.style
+   const before=style.getPropertyValue(attr),priority=style.getPropertyPriority(attr)
+   style.setProperty(attr,attr==='color'?color:font_size+'px')
+   const applied=style.getPropertyValue(attr)
+   undo=()=>{
+     if(style.getPropertyValue(attr)===applied&&!style.getPropertyPriority(attr))
+       style.setProperty(attr,before,priority)
+   }
+ }
  function clear(){if(hover)hover.style.outline=old||'';hover=null}
  addEventListener('message',e=>{
-   if(e.source!==parent || !e.data) return
-   if(e.data.nonce===nonce&&e.data.type==='atoms:http'){pending.get(e.data.id)?.(e.data);pending.delete(e.data.id)}
+   if(e.source!==parent || e.data?.nonce!==nonce) return
+   if(e.data.type==='atoms:http'){pending.get(e.data.id)?.(e.data);pending.delete(e.data.id)}
    if(e.data.type==='atoms:pick'){enabled=!!e.data.enabled;clear()}
-   if(e.data.type==='atoms:tint'&&picked&&/^#[a-f0-9]{6}$/i.test(e.data.color))picked.style.color=e.data.color
+   if(e.data.type==='atoms:trial')trial(e.data)
+   if(e.data.type==='atoms:revert')revert()
  })
  addEventListener('pointermove',e=>{
   if(!enabled||!(e.target instanceof HTMLElement)||e.target===hover)return
@@ -69,6 +111,7 @@ const bridge = String.raw`<script>
    e.preventDefault();e.stopImmediatePropagation()
    const el=e.target.closest('[data-atom-line],[data-test],button,a,h1,h2,h3,p,label,span,div')
    if(!el)return
+   revert()
    picked=el
    const tag=el.tagName.toLowerCase()
    const count=[...document.querySelectorAll('[data-atom-line]')].filter(x=>x.dataset.atomLine===el.dataset.atomLine&&x.dataset.atomCol===el.dataset.atomCol&&x.dataset.atomFile===el.dataset.atomFile).length
@@ -110,6 +153,7 @@ export function Preview({
   }, [deviceKey, mobile])
   const [pick, setPick] = useState(false)
   const [reload, refresh] = useState(0)
+  const [painted, markPainted] = useState('')
   const [full, fullscreen] = useState(false)
   const [color, tint] = useState('#6056eb')
   const studio = !!snap.files['project.json']
@@ -125,11 +169,34 @@ export function Preview({
     [snap.html, nonce, studio],
   )
   const warn = useApp((s) => s.warn)
+  const loading = painted !== nonce
+  useEffect(() => {
+    if (!loading) return
+    const timer = window.setTimeout(() => markPainted(nonce), 3500)
+    function paintedFrame(event: MessageEvent) {
+      if (
+        event.source === frame.current?.contentWindow &&
+        event.origin === 'null' &&
+        event.data?.type === 'atoms:painted' &&
+        event.data.nonce === nonce
+      )
+        markPainted(nonce)
+    }
+    window.addEventListener('message', paintedFrame)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('message', paintedFrame)
+    }
+  }, [nonce, loading])
+  function cancelTrial() {
+    setPick(false)
+    select(null)
+    setEdit('')
+  }
   function reset() {
     protect(0)
     refresh((i) => i + 1)
-    setPick(false)
-    select(null)
+    cancelTrial()
   }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -225,6 +292,7 @@ export function Preview({
           warn('请重新选择有源码标记的元素')
           return
         }
+        setEdit('')
         select({
           file,
           count: data.count,
@@ -271,10 +339,18 @@ export function Preview({
       window.removeEventListener('message', receive)
       window.removeEventListener('keydown', onKey)
     }
-  }, [pick, select, pid, snap, warn, nonce, studio, protect, locked, previewSession])
+  }, [pick, select, setEdit, pid, snap, warn, nonce, studio, protect, locked, previewSession])
   useEffect(() => {
-    frame.current?.contentWindow?.postMessage({ type: 'atoms:pick', enabled: pick }, '*')
-  }, [pick])
+    if (!loading)
+      frame.current?.contentWindow?.postMessage({ type: 'atoms:pick', nonce, enabled: pick }, '*')
+  }, [pick, nonce, loading])
+  useEffect(() => {
+    const { color, font_size, replacement } = selection || {}
+    frame.current?.contentWindow?.postMessage(
+      { type: selection ? 'atoms:trial' : 'atoms:revert', nonce, color, font_size, replacement },
+      '*',
+    )
+  }, [selection, nonce])
   return (
     <div className={'preview ' + (full ? 'fullscreen' : '')}>
       <div className="bar">
@@ -316,10 +392,16 @@ export function Preview({
           key={reload}
           ref={frame}
           title="应用预览"
+          aria-busy={loading}
           srcDoc={doc}
           sandbox="allow-scripts allow-forms"
           referrerPolicy="no-referrer"
         />
+        {loading && (
+          <div className="preview-loading" role="status">
+            正在加载预览…
+          </div>
+        )}
         {selection && (
           <div className="floatbar">
             <span>
@@ -332,7 +414,7 @@ export function Preview({
               onChange={(e) => {
                 tint(e.target.value)
                 frame.current?.contentWindow?.postMessage(
-                  { type: 'atoms:tint', color: e.target.value },
+                  { type: 'atoms:trial', nonce, color: e.target.value },
                   '*',
                 )
               }}
@@ -353,6 +435,7 @@ export function Preview({
                 <button
                   onClick={() => {
                     const replacement = prompt('替换静态文本，动态计算内容受保护', selection.label)?.trim()
+                    if (replacement && replacement.length > 150) return warn('静态文案最多 150 个字符')
                     if (replacement) {
                       select({ ...selection, replacement, font_size: undefined, color: undefined })
                       setEdit('把选中元素的文案改为「' + replacement + '」。')
@@ -372,7 +455,7 @@ export function Preview({
               <Check />
               写入需求
             </button>
-            <button onClick={reset} title="取消临时修改">
+            <button onClick={cancelTrial} title="取消临时修改">
               <X />
             </button>
           </div>

@@ -309,19 +309,73 @@ def compile_cases(suite, surface, rules, require_parallel=False):
     return result
 
 
-def design(roles, goal, plan, rules, surface, direction, existing):
+def api_steps(cases):
+    for case in cases:
+        if case.get("kind") == "scenario":
+            yield list(zip(case["requests"], json.loads(case["expected"]), strict=False))
+
+
+def prior_contract(cases):
+    """Share bounded synthetic QA inputs and expected statuses, never live responses."""
+    summary = []
+    for steps in api_steps(cases):
+        parts = []
+        for req, expected in steps:
+            signature = f"{req['method']} {req['path']}"
+            if req.get("actor"):
+                signature += " @" + req["actor"]
+            if req.get("body") is not None:
+                signature += " " + json.dumps(req["body"], ensure_ascii=False)
+            if re.search(
+                r"passw|token|secret|authorization|cookie|api[_-]?key|凭证|密码", signature, re.I
+            ):
+                signature = f"{req['method']} [身份相关参数已隐藏]"
+            parts.append(f"{signature[:160]} → {expected['status']}")
+        summary.append(" / ".join(parts))
+    return "\n".join(summary)[:3800]
+
+
+def check_contract(prior, proposed, uses_sessions=False):
+    """Identical inputs from the same initial database must agree before QA freezes."""
+    known = {}
+    for is_new, cases in ((False, prior), (True, proposed)):
+        for steps in api_steps(cases):
+            history = []
+            # In an anonymous sequence a GET only observes state. Keep every step
+            # when identities, cookies or positional response references may matter.
+            sensitive = uses_sessions or any(
+                req.get("actor") or req.get("concurrent_actor") or "$" in json.dumps(req)
+                for req, _ in steps
+            )
+            for req, expected in steps:
+                action = {k: v for k, v in req.items() if k != "field"}
+                key = (*history, json.dumps(action, sort_keys=True))
+                status = expected["status"]
+                before = known.setdefault(key, status)
+                if is_new and before != status:
+                    raise ValueError(
+                        f"接口约定冲突：相同前置和输入的 {req['method']} {req['path']} "
+                        f"已要求 {before}，新增预期为 {status}。保留已有约定并补测新增行为。"
+                    )
+                if sensitive or req["method"] != "GET":
+                    history.append(key[-1])
+
+
+def design(roles, goal, plan, rules, surface, direction, existing, prior=(), uses_sessions=False):
     payload = {
         "用户原话": goal,
         "验收标准（序号从1开始）": plan["acceptance"],
         "标准所需证据": plan.get("requirements", []),
         "项目规则": rules,
         "实际业务接口和字段": surface,
+        "稳定版仍生效的接口约定": prior_contract(prior),
         "需要验证互斥写入": direction.get("needs_exclusive_write", False),
         "已有页面场景": [(c["title"], c.get("rules", [])) for c in existing],
         "尚无用例的标准": missing_rules(existing, plan["acceptance"]),
     }
     prompt = (
         "你是独立 QA。依据用户业务要求设计 2-4 个真实且短小的接口场景，含正常、边界、拒绝路径。"
+        "相同前置和输入下沿用稳定版约定，尤其是边界和拒绝路径的状态码。"
         "预期必须独立推导。每个场景独立从迁移后空库开始，同一场景内先创建所需数据。"
         "优先覆盖尚无用例的接口和数据标准。rules 仅填请求和断言实际验证的验收标准编号。接口仅限所列 method 和 path，不含 /api 前缀，动态路径可用 $1.id 引用第一步返回对象的 id。"
         "body_json 是 JSON 对象字符串，GET 填空字符串。statuses 是预期 HTTP 状态码数组，普通请求只放一个数字。"
@@ -336,7 +390,9 @@ def design(roles, goal, plan, rules, surface, direction, existing):
     for _ in range(2):
         try:
             draft = roles.ask(BackendSuite, prompt, payload)
-            return compile_cases(draft, surface, plan["acceptance"], payload["需要验证互斥写入"])
+            cases = compile_cases(draft, surface, plan["acceptance"], payload["需要验证互斥写入"])
+            check_contract(prior, cases, uses_sessions)
+            return cases
         except (ValueError, TypeError) as exc:
             payload["上次定义的校验问题"] = str(exc)[:350]
     raise ExecutionError(
@@ -375,7 +431,7 @@ def compile_programs(programs, surface, criteria):
     return cases
 
 
-def scripts(roles, goal, plan, surface, files, existing):
+def scripts(roles, goal, plan, surface, files, existing, prior=()):
     payload = {
         "用户原话": goal,
         "验收标准": list(enumerate(plan["acceptance"], 1)),
@@ -383,10 +439,12 @@ def scripts(roles, goal, plan, surface, files, existing):
         "规则": files["AGENTS.md"],
         "实际接口": surface,
         "已有接口场景": [c["title"] for c in existing],
+        "稳定版仍生效的接口约定": prior_contract(prior),
         "响应格式参考": files["backend/app/api.py"][:3800],
     }
     prompt = (
         "你是独立QA。请自己编写1至2个短小的受控Python脚本验证跨步骤业务不变量和异常副作用。"
+        "相同前置和输入下沿用稳定版约定，不能臆测拒绝路径的状态码。"
         "以用户要求独立推算期望，源码只用于定位字段。每个脚本单独从迁移后初始库运行，自己准备数据。rules 填对应标准序号。"
         "source 填真正的顶层 Python 语句，不带 markdown，不导入、不定义函数、不使用属性、方法、关键字参数、切片、推导式、f-string、解包、try 或 while。"
         "可用单变量赋值、字典、列表、if、for、assert、算术、下标、len/sum/min/max/abs/int/str/round/sorted/range。"

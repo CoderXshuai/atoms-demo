@@ -22,6 +22,8 @@ TEST_ENVIRONMENT = (
     "平台会为模板的 Vitest 3.2.6 解析匹配的 @testing-library/jest-dom@6.9.1。npm 每次只填一个包名，禁止填目录或多个包。"
     "getByTestId 默认读取 data-testid；项目使用 data-test 时请用 configure({testIdAttribute:'data-test'})。"
     "结果和列表可能显示同一值，按目标容器分别验证。vi.mock 引用的共享变量用 vi.hoisted 初始化。"
+    "表单的 min、required 等浏览器原生校验可能阻止 onSubmit。要求页面内错误反馈时，用 noValidate 配合完整的客户端和服务端校验。"
+    "异步提交时检查按钮禁用、过期响应覆盖、错误后重试和连续输入。组件测试须提供真实格式的 mock 响应，等待前一操作完成再测下一步。"
     "frontend/vite.config.mjs、依赖清单与锁文件等工程配置不可直接修改。"
     "保留原有断言，不得跳过测试或用空实现替代浏览器行为。"
 )

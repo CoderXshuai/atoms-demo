@@ -209,3 +209,23 @@ def test_dom_matchers_respect_existing_template_and_explicit_versions(monkeypatc
     project["frontend/package.json"] = '{"devDependencies":{"vitest":"5.0.0"}}'
     packages.add(project, "npm", package, cfg)
     assert packages_seen == [package + "@6.9.1", package + "@6.9.0", package]
+
+
+def test_diagnostics_keep_assertions_and_source_frames_when_dom_is_large():
+    from checks.box import diagnostics
+
+    cases = []
+    for index in (1, 2):
+        cases.append(
+            f"\x1b[31m FAIL \x1b[39m src/Panel.test.tsx > case {index}\n"
+            f"AssertionError: expected {index} but received 0\n"
+            "Ignored nodes: comments\n<body>\n"
+            + "<div>huge</div>\n" * 500
+            + f"</body>\n ❯ src/Panel.test.tsx:{index}:42\n"
+        )
+    summary = diagnostics("".join(cases))
+    assert len(summary) <= 1800 and "huge" not in summary and "\x1b" not in summary
+    for index in (1, 2):
+        assert f"expected {index} but received 0" in summary
+        assert f"src/Panel.test.tsx:{index}:42" in summary
+    assert diagnostics("x" * 5000 + "last") == "x" * 1796 + "last"

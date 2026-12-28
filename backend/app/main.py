@@ -634,6 +634,11 @@ def create_app(config=None, *, start_worker=True):
                 r.result["_direction"] = {
                     k: v for k, v in r.result.get("_direction", {}).items() if k != "approach"
                 }
+            if old.result.get("_phase") == "code" and old.result.get("_tool_errors"):
+                # The most recent tool failure supersedes diagnostics from an earlier build.
+                recent = old.result["_tool_errors"][-1]
+                r.result["_tool_errors"] = [recent]
+                r.result["_error"] = recent.get("error") or r.result.get("_error", "")
             if r.result.get("_phase") == "code" and not r.result.get("_design"):
                 # No valid design was returned before interruption. Ask QA alongside ER.
                 r.result.pop("_design", None)

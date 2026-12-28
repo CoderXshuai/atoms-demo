@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess as sp
 import sys
@@ -17,11 +18,29 @@ tmp = root / "cluster"
 python = sys.executable
 
 
+def diagnostics(log):
+    """Keep failure messages and source locations ahead of rendered DOM dumps."""
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log).strip()
+    if len(text) <= 1800:
+        return text
+    failures = re.split(r"(?m)^[ \t]*FAIL[ \t]+", text)[1:]
+    if not failures:
+        return text[-1800:]
+    parts = []
+    for failure in failures[:4]:
+        message = re.split(r"(?m)^[ \t]*(?:Ignored nodes:|<(?:html|body|div)\b|❯)", failure)[0]
+        frame = re.search(r"(?m)^.*❯ (?:\S+/)?src/[^ \n]+:\d+:\d+[^\n]*", failure)
+        parts.append(
+            "FAIL " + message.strip()[:320] + ("\n" + frame[0].strip()[:96] if frame else "")
+        )
+    return "\n".join(parts)[:1800]
+
+
 def command(*cmd, at=root, timeout=45, stdin=None):
     p = sp.run(list(map(str, cmd)), input=stdin, capture_output=True, cwd=at, timeout=timeout)
     if p.returncode:
         raise ValueError(
-            (p.stdout + p.stderr).decode("utf8", "replace")[-1800:] or str(cmd[0]) + " failed"
+            diagnostics((p.stdout + p.stderr).decode("utf8", "replace")) or str(cmd[0]) + " failed"
         )
     return p.stdout
 
@@ -568,16 +587,19 @@ def run(data):
         proc.wait(5)
 
 
-try:
-    payload = json.load(sys.stdin)
-    result = run(payload)
-except Exception as exc:
-    result = {"error": str(exc)[-2000:], "category": type(exc).__name__}
-finally:
-    if (tmp / "postmaster.pid").exists():
-        sp.run(
-            [pg / "pg_ctl", "-D", tmp, "-m", "immediate", "stop"], capture_output=True, timeout=8
-        )
-    if tmp.exists():
-        shutil.rmtree(tmp)
-print(json.dumps(result, ensure_ascii=False))
+if __name__ == "__main__":
+    try:
+        payload = json.load(sys.stdin)
+        result = run(payload)
+    except Exception as exc:
+        result = {"error": str(exc)[-2000:], "category": type(exc).__name__}
+    finally:
+        if (tmp / "postmaster.pid").exists():
+            sp.run(
+                [pg / "pg_ctl", "-D", tmp, "-m", "immediate", "stop"],
+                capture_output=True,
+                timeout=8,
+            )
+        if tmp.exists():
+            shutil.rmtree(tmp)
+    print(json.dumps(result, ensure_ascii=False))

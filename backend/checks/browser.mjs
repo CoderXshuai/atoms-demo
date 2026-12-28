@@ -48,6 +48,18 @@ function tableSpec(value) {
   }
   return rows
 }
+const readTable = (el) =>
+  el.evaluate((node) => {
+    const tables = node.matches('table') ? [node] : Array.from(node.querySelectorAll('table'))
+    if (tables.length !== 1) return 'Expected one table'
+    const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    return JSON.stringify(
+      [...tables[0].tBodies]
+        .flatMap((b) => [...b.rows])
+        .filter(visible)
+        .map((r) => [...r.cells].map((cell) => (visible(cell) ? cell.innerText.trim() : null))),
+    )
+  })
 function compare(c, actual) {
   if (c.tableSpec) return JSON.stringify(c.tableSpec) === actual
   if (!c.contains) return actual === c.expected
@@ -167,8 +179,17 @@ try {
               n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
             ),
         )
-      const stillVisible = async (s) =>
-        (await visibleValues(find(s.target))).some((v) => compare({ contains: true, expected: s.value }, v))
+      const stillVisible = async (s) => {
+        const el = find(s.target)
+        const spec = tableSpec(s.value || '')
+        if (spec) {
+          if ((await el.count()) !== 1 || !(await el.isVisible())) return false
+          return compare({ tableSpec: spec }, await readTable(el))
+        }
+        return (await visibleValues(el)).some(
+          (v) => !s.value || compare({ contains: true, expected: s.value }, v),
+        )
+      }
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i]
         const el = find(s.target)
@@ -247,10 +268,7 @@ try {
         } else if (s.action === 'wait' || s.action === 'watchRemoval') {
           let matched = false
           for (let j = 0; j < 36 && !matched; j++) {
-            const visible = await visibleValues(el)
-            matched = visible.some(
-              (text) => !s.value || compare({ contains: true, expected: s.value }, text),
-            )
+            matched = await stillVisible(s)
             if (!matched) await page.waitForTimeout(100)
           }
           if (!matched)
@@ -306,18 +324,7 @@ try {
         actual = c.property
           ? await el.evaluate((n, p) => getComputedStyle(n).getPropertyValue(p), c.property)
           : c.tableSpec
-            ? await el.evaluate((node) => {
-                const tables = node.matches('table') ? [node] : Array.from(node.querySelectorAll('table'))
-                if (tables.length !== 1) return 'Expected one table'
-                const visible = (n) =>
-                  n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-                return JSON.stringify(
-                  [...tables[0].tBodies]
-                    .flatMap((b) => [...b.rows])
-                    .filter(visible)
-                    .map((r) => [...r.cells].map((cell) => (visible(cell) ? cell.innerText.trim() : null))),
-                )
-              })
+            ? await readTable(el)
             : await el.evaluate((n) =>
                 n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText.trim(),
               )

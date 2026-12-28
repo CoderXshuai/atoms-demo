@@ -1,0 +1,27 @@
+# local credentials and data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
+*.db
+*.db-*
+.atoms/
+.vercel/
+# Python / Node
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+node_modules/
+dist/
+*.tsbuildinfo
+test-results/
+playwright-report/
+*.log
+.DS_Store
+
+.vercel

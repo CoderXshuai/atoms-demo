@@ -1,0 +1,119 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    15px system-ui,
+    'Microsoft YaHei',
+    sans-serif;
+  color: #193e39;
+  background: #eaf3e8;
+}
+main {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  padding: 75px 16px;
+  background:
+    radial-gradient(ellipse at 80% 18%, #fffbd6, transparent 48%),
+    linear-gradient(164deg, #c4e8df, #f5f7df 64%, #bedcce);
+}
+main:before,
+main:after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  bottom: -24vh;
+  left: -14%;
+  height: 48vh;
+  width: 110%;
+  border-radius: 60% 40% 0 0 / 76% 68% 0 0;
+  background: linear-gradient(130deg, #639f9480, #b2d6ad88);
+  transform: rotate(9deg);
+}
+main:after {
+  left: 13%;
+  transform: rotate(-13deg);
+  bottom: -27vh;
+  background: linear-gradient(120deg, #8bc2abcc, #24655dbb);
+}
+header {
+  position: absolute;
+  left: 6%;
+  top: 6%;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-weight: 650;
+  font-size: 20px;
+  letter-spacing: -0.6px;
+}
+section {
+  text-align: center;
+  margin-bottom: 6vh;
+}
+button {
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  border-radius: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  justify-content: center;
+  transition: background 0.15s;
+}
+button:hover {
+  background: #ffffff99;
+}
+.modes {
+  display: inline-flex;
+  padding: 4px;
+  background: #ffffff6b;
+  border-radius: 40px;
+}
+.modes button {
+  padding: 9px clamp(12px, 3vw, 24px);
+  font-size: 14px;
+}
+.modes button[aria-pressed='true'] {
+  background: white;
+  box-shadow: 0 2px 8px #174c3815;
+}
+.clock {
+  font-size: clamp(72px, 19vw, 154px);
+  line-height: 1.15;
+  letter-spacing: -0.06em;
+  font-weight: 350;
+  font-variant-numeric: tabular-nums;
+  margin: 25px 0 12px;
+}
+p {
+  color: #496b5d;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+}
+.actions {
+  margin-top: 31px;
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+.actions button {
+  height: 48px;
+  width: 48px;
+  background: #ffffffcf;
+}
+.actions .start {
+  width: 134px;
+  background: #17483f;
+  color: white;
+}
+.actions .start:hover {
+  background: #0a3229;
+}

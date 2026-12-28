@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS documents (
+  dataset TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL
+);

@@ -1,0 +1,556 @@
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
+import {
+  Monitor,
+  CodeXml,
+  ListChecks,
+  Download,
+  History,
+  ChevronDown,
+  ArrowLeft,
+  Plus,
+  Settings2,
+  FileCode2,
+  Check,
+  X,
+  ScrollText,
+  ChevronRight,
+  FileDiff,
+  LoaderCircle,
+  SquareTerminal,
+  Layers3,
+  FlaskConical,
+  Clock3,
+  Braces,
+  ArrowUpRight,
+  RotateCcw,
+  GitBranch,
+} from 'lucide-react'
+import {
+  useApp,
+  api,
+  finalStates,
+  statusText,
+  type Detail,
+  type Snapshot,
+  type Target,
+  type Run as Job,
+  type Notice,
+} from './api'
+import { Logo, Composer, Modal } from './main'
+import { Preview } from './preview'
+const Viewer = lazy(() => import('./editor'))
+
+function Feed({ p }: { p: Detail }) {
+  const refresh = useApp((s) => s.refresh)
+  const active = p.runs.find((r) => r.id === p.active)
+  const activeId = active?.id
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!activeId) return
+    let closed = false,
+      stream: EventSource,
+      timer: number
+    let after =
+      useApp
+        .getState()
+        .project?.runs.find((r) => r.id === activeId)
+        ?.events.at(-1)?.seq || 0
+    const open = () => {
+      if (closed) return
+      stream = new EventSource('/api/runs/' + activeId + '/events?after=' + after)
+      stream.onmessage = (e) => {
+        const data = JSON.parse(e.data) as { events: Notice[]; status: string }
+        if (data.events.length || finalStates.includes(data.status)) void refresh(p.id)
+        after = data.events.at(-1)?.seq || after
+        if (finalStates.includes(data.status)) stream.close()
+      }
+      stream.onerror = () => {
+        stream.close()
+        if (!closed) timer = window.setTimeout(open, 2000)
+      }
+    }
+    open()
+    const retry = setInterval(() => void refresh(p.id), 16000)
+    return () => {
+      closed = true
+      clearTimeout(timer)
+      clearInterval(retry)
+      stream?.close()
+    }
+  }, [activeId, p.id, refresh])
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight
+  }, [p.runs.length, active?.events.length])
+  return (
+    <div className="feed" ref={ref}>
+      {p.runs.map((r) => {
+        const entries = r.events.filter((e) => ['Leader', 'QA', 'ER'].includes(e.actor))
+        return (
+          <div className="turn" key={r.id}>
+            <div className="bubble">{r.text}</div>
+            {['Leader', 'ER', 'QA'].map((actor) => {
+              const items = entries.filter((e) => e.actor === actor)
+              if (!items.length) return null
+              const Icon = actor === 'ER' ? SquareTerminal : actor === 'QA' ? FlaskConical : Layers3
+              return (
+                <details className="role" key={actor} open={r.id === p.active || r === p.runs.at(-1)}>
+                  <summary>
+                    <i className={'actor ' + actor}>
+                      <Icon />
+                    </i>
+                    {actor === 'ER' ? 'Engineer' : actor}
+                    <span>{actor === 'Leader' ? '规划' : actor === 'QA' ? '质量验收' : '工程开发'}</span>
+                    <ChevronDown />
+                  </summary>
+                  {items.map((e) => (
+                    <div className="entry" key={e.seq}>
+                      {e.message}
+                    </div>
+                  ))}
+                  {actor === 'Leader' && r.result.plan && (
+                    <div className="entry">
+                      <b>验收标准</b>
+                      {r.result.plan.acceptance.map((s, i) => (
+                        <p key={i}>{s}</p>
+                      ))}
+                    </div>
+                  )}
+                  {actor === 'ER' && r.result.files && (
+                    <div className="paths">
+                      {r.result.files.map((f) => (
+                        <span key={f}>{f}</span>
+                      ))}
+                    </div>
+                  )}
+                </details>
+              )
+            })}
+            <div className={'marker ' + r.status}>
+              {!finalStates.includes(r.status) ? (
+                <LoaderCircle className="spin" />
+              ) : r.status === 'delivered' ? (
+                <Check />
+              ) : (
+                <Clock3 />
+              )}
+              {statusText[r.status]}
+              {r.result.version ? ' · V' + r.result.version : ''}
+              {r.repairs ? ' · 返修 ' + r.repairs + '/2' : ''}
+              {r.status === 'waiting' && (
+                <button className="text" onClick={() => void useApp.getState().stop(r.id)}>
+                  移出队列
+                </button>
+              )}
+            </div>
+            {['failed', 'blocked'].includes(r.status) && (
+              <div className="issue">{r.result.error || r.events.at(-1)?.message}</div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+function Reports({ job }: { job: Job }) {
+  const items = job.result.reports || []
+  const usage = job.result.usage
+  const duration = Math.max(0, Math.round((job.events.at(-1)?.created || job.created) - job.created))
+  return (
+    <div className="reports">
+      <h2>验收报告</h2>
+      <p>
+        {statusText[job.status]} · QA 返修 {job.repairs} / 2 · 耗时 {duration} 秒
+      </p>
+      {usage && (
+        <p>
+          模型调用 {usage.calls} 次 · 输入 {usage.input_tokens.toLocaleString()} tokens · 输出{' '}
+          {usage.output_tokens.toLocaleString()} tokens
+        </p>
+      )}
+      {job.mode === 'restore' && <p>已恢复经过验收的版本，原始报告保留在对应的交付轮次中。</p>}
+      {!items.length && job.mode !== 'restore' && (
+        <div className="empty">
+          <ListChecks />
+          <b>还没有验收结果</b>
+          <p>工程自检通过后，QA 将在独立环境运行用例。</p>
+        </div>
+      )}
+      {items
+        .slice()
+        .reverse()
+        .map((group) => (
+          <section key={group.attempt}>
+            <h3>
+              {group.attempt ? '第 ' + group.attempt + ' 次回归' : '首次验收'}
+              <span>
+                {group.checks.filter((c) => c.passed).length} / {group.checks.length} 通过
+              </span>
+            </h3>
+            {group.checks.map((c, i) => {
+              const test = job.result.suite?.[i]
+              return (
+                <details key={i} open={!c.passed}>
+                  <summary>
+                    {c.passed ? <Check className="pass" /> : <X className="bad" />}
+                    {c.title}
+                    <small>{test?.width} px</small>
+                    <ChevronDown />
+                  </summary>
+                  <div className="evidence">
+                    <p>
+                      步骤{' '}
+                      {test?.steps
+                        .map((s) =>
+                          s.action === 'reload'
+                            ? '刷新'
+                            : (s.action === 'click' ? '点击 ' : '输入 ' + s.value + ' → ') + s.target,
+                        )
+                        .join(' → ') || '打开页面'}
+                    </p>
+                    <p>预期 {c.expected}</p>
+                    <p>实测 {c.actual || '空内容'}</p>
+                  </div>
+                </details>
+              )
+            })}
+          </section>
+        ))}
+    </div>
+  )
+}
+function Code({
+  snap,
+  before,
+  selection,
+}: {
+  snap: Snapshot
+  before?: Snapshot
+  selection: Target | null
+}) {
+  const [file, set] = useState('src/App.tsx')
+  const [diff, toggle] = useState(false)
+  return (
+    <div className="files">
+      <div className="tree">
+        <b>工程文件</b>
+        {Object.keys(snap.files)
+          .sort()
+          .map((f) => (
+            <button key={f} onClick={() => set(f)} className={file === f ? 'selected' : ''}>
+              <FileCode2 />
+              {f}
+              {before && before.files[f] !== snap.files[f] && <i />}
+            </button>
+          ))}
+      </div>
+      <div className="source">
+        <div className="bar">
+          <Braces />
+          {file}
+          <span className="grow" />
+          {before && (
+            <button className={diff ? 'selected' : ''} onClick={() => toggle(!diff)}>
+              <FileDiff />
+              对比上一版
+            </button>
+          )}
+        </div>
+        <Suspense fallback={<div className="empty">正在加载代码查看器…</div>}>
+          <Viewer
+            file={file}
+            value={snap.files[file]}
+            before={diff ? before?.files[file] : undefined}
+            line={file === 'src/App.tsx' ? selection?.line || 0 : 0}
+          />
+        </Suspense>
+      </div>
+    </div>
+  )
+}
+const tabs = [
+  { title: '预览', icon: Monitor },
+  { title: '代码', icon: CodeXml },
+  { title: '验收', icon: ListChecks },
+]
+export function Workspace({ p, info }: { p: Detail; info: () => void }) {
+  const { warn, navigate, projects, submit } = useApp()
+  const [tab, setTab] = useState(0)
+  const [panel, open] = useState('')
+  const [width, resize] = useState(35)
+  const [snap, show] = useState<Snapshot>()
+  const [before, compare] = useState<Snapshot>()
+  const [history, view] = useState(0)
+  const [selection, select] = useState<Target | null>(null)
+  const [edit, setEdit] = useState('')
+  const [rules, setRules] = useState<string>()
+  const [draft, write] = useState('')
+  const [chat, toggle] = useState(true)
+  const number = history || p.version
+  const path = '/projects/' + p.id + '/versions/'
+  const job = history ? p.runs.find((r) => r.result.version === history)! : p.runs.at(-1)!
+  const draftRun =
+    !number && job?.result.draft && !['cancelled', 'superseded'].includes(job.status) ? job.id : null
+  useEffect(() => {
+    if (!number && !draftRun) {
+      show(undefined)
+      return
+    }
+    let stop = false
+    api<Snapshot>(draftRun ? '/runs/' + draftRun + '/draft' : path + number)
+      .then((data) => {
+        if (!stop) {
+          show(data)
+          select(null)
+          setEdit('')
+          compare(undefined)
+        }
+      })
+      .catch((e) => warn(e.message))
+    return () => {
+      stop = true
+    }
+  }, [number, path, draftRun, warn])
+  useEffect(() => {
+    if (tab !== 1 || number < 2) return
+    let stopped = false
+    api<Snapshot>(path + (number - 1))
+      .then((data) => {
+        if (!stopped) compare(data)
+      })
+      .catch((e) => warn(e.message))
+    return () => {
+      stopped = true
+    }
+  }, [number, path, tab, warn])
+  function move(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.currentTarget.hasPointerCapture(e.pointerId))
+      resize(Math.max(25, Math.min(58, (e.clientX * 100) / innerWidth)))
+  }
+  const last = p.runs.at(-1)!
+  const working = !!p.active
+  return (
+    <div className="workspace">
+      <header className="top">
+        <button className="icon" title="返回首页" onClick={() => void navigate()}>
+          <ArrowLeft />
+        </button>
+        <Logo />
+        <span className="divider" />
+        <button className="project-name" onClick={() => open('projects')}>
+          <span>{p.title}</span>
+          <ChevronDown />
+        </button>
+        <span className="grow" />
+        <button className="plain" onClick={() => open('history')} title="版本历史">
+          <History />
+          {number ? 'V' + number : '历史'}
+        </button>
+        <button
+          className="icon"
+          title="项目规则"
+          onClick={() => {
+            write(rules ?? snap?.files['AGENTS.md'] ?? '')
+            open('rules')
+          }}
+        >
+          <ScrollText />
+        </button>
+        <button className="icon" title="运行环境" onClick={info}>
+          <Settings2 />
+        </button>
+        {number > 0 && (
+          <a href={'/api' + path + number + '?download=true'} className="download" title="下载源码">
+            <Download />
+            <span>导出源码</span>
+          </a>
+        )}
+      </header>
+      <div className="switch">
+        <button className={chat ? 'selected' : ''} onClick={() => toggle(true)}>
+          对话
+        </button>
+        <button className={!chat ? 'selected' : ''} onClick={() => toggle(false)}>
+          工作区
+        </button>
+      </div>
+      <main className={'workbody ' + (chat ? 'chat' : 'result')}>
+        <section className="left-pane" style={{ width: width + '%' }}>
+          <div className="pane-head">
+            <span className={'dot ' + (working ? 'live' : '')} />
+            {working ? '协作中' : '项目对话'}
+            <small>{p.runs.length} 轮</small>
+          </div>
+          <Feed p={p} />
+          <div className="bottom">
+            {last.status === 'planned' && !working && (
+              <button
+                className="link"
+                onClick={() =>
+                  void submit({ mode: 'build', text: '按上一轮计划开始开发。' }).catch(() => {})
+                }
+              >
+                按计划开始开发 <ArrowUpRight />
+              </button>
+            )}
+            <Composer
+              initial={edit}
+              selection={selection}
+              clear={() => {
+                select(null)
+                setEdit('')
+              }}
+              active={p.active}
+              rules={rules}
+              after={() => setRules(undefined)}
+            />
+          </div>
+        </section>
+        <div
+          className="resize"
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={move}
+        />
+        <section className="right-pane">
+          <div className="tabbar">
+            {tabs.map(({ title, icon: Icon }, i) => (
+              <button key={i} className={tab === i ? 'active' : ''} onClick={() => setTab(i)}>
+                <Icon />
+                {title}
+              </button>
+            ))}
+            <span className="grow" />
+            <span className="tag">
+              {history ? '历史版本' : p.version ? '已验收 V' + p.version : '尚未交付'}
+            </span>
+          </div>
+          {history > 0 && (
+            <div className="history-line">
+              历史快照 · 使用空白数据<button onClick={() => view(0)}>返回当前版本</button>
+            </div>
+          )}
+          {snap && snap.number === number ? (
+            <>
+              <div className={'surface ' + (tab ? 'off' : '')}>
+                <Preview
+                  key={number}
+                  snap={snap}
+                  pid={p.id}
+                  selection={selection}
+                  select={(t) => {
+                    select(t)
+                    if (t) toggle(true)
+                  }}
+                  setEdit={setEdit}
+                />
+              </div>
+              {tab === 1 && <Code snap={snap} before={before} selection={selection} />}
+            </>
+          ) : (
+            tab !== 2 && (
+              <div className="empty">
+                <div className="halo">
+                  <img className={working ? 'pulse' : ''} src="/atoms.svg" />
+                </div>
+                <b>
+                  {working
+                    ? statusText[p.runs.find((r) => r.id === p.active)!.status]
+                    : number
+                      ? '正在载入版本'
+                      : statusText[last.status]}
+                </b>
+                <p>
+                  {working
+                    ? '可以离开页面，稍后回来查看进度。'
+                    : last.result.error ||
+                      last.result.plan?.goal ||
+                      '提交开发需求后，可在这里查看运行结果。'}
+                </p>
+              </div>
+            )
+          )}
+          {tab === 2 && <Reports job={job} />}
+        </section>
+      </main>
+      {panel === 'projects' && (
+        <Modal title="我的项目" close={() => open('')}>
+          <button className="link" onClick={() => void navigate()}>
+            <Plus />
+            新建项目
+          </button>
+          {projects.map((x) => (
+            <button
+              key={x.id}
+              className="row"
+              onClick={() => {
+                open('')
+                void navigate(x.id)
+              }}
+            >
+              {x.title}
+              <ChevronRight />
+            </button>
+          ))}
+        </Modal>
+      )}
+      {panel === 'history' && (
+        <Modal title="版本历史" close={() => open('')}>
+          {!p.versions.length && <p>首次验收通过后自动保存第一个版本。</p>}
+          {p.versions.map((v) => (
+            <div className="version" key={v.number}>
+              <button
+                onClick={() => {
+                  view(v.number === p.version ? 0 : v.number)
+                  open('')
+                  setTab(0)
+                }}
+              >
+                <GitBranch /> V{v.number} · {v.commit.slice(0, 7)}{' '}
+                <small>{new Date(v.created * 1000).toLocaleString('zh-CN')}</small>
+              </button>
+              {v.number !== p.version ? (
+                <button
+                  disabled={working}
+                  className="link"
+                  onClick={() => {
+                    open('')
+                    view(0)
+                    void submit({
+                      mode: 'restore',
+                      restore: v.number,
+                      text: '恢复 V' + v.number + ' 的源码，保留当前业务数据。',
+                    }).catch(() => {})
+                  }}
+                >
+                  <RotateCcw />
+                  恢复
+                </button>
+              ) : (
+                <span className="tag">当前</span>
+              )}
+            </div>
+          ))}
+        </Modal>
+      )}
+      {panel === 'rules' && (
+        <Modal title="项目规则 · AGENTS.md" close={() => open('')}>
+          <p>随下一次开发需求提交。验收通过后和源码一起保存，项目规则不能变更工具权限。</p>
+          <textarea
+            className="rules"
+            maxLength={4600}
+            value={draft}
+            onChange={(e) => write(e.target.value)}
+          />
+          <button
+            className="primary"
+            onClick={() => {
+              setRules(draft)
+              open('')
+            }}
+          >
+            应用到下一轮
+          </button>
+        </Modal>
+      )}
+    </div>
+  )
+}

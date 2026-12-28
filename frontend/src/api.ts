@@ -1,0 +1,200 @@
+import { create } from 'zustand'
+
+export type Mode = 'build' | 'plan' | 'demo' | 'restore'
+export type Project = { id: string; title: string; active: string | null; version: number; updated: number }
+export type Settings = {
+  cloud: boolean
+  hosted: boolean
+  ai: boolean
+  database: string
+  hourly: number
+  daily: number
+}
+export type Notice = { seq: number; actor: string; kind: string; message: string; created: number }
+export type Check = { title: string; actual: string; expected: string; passed: boolean }
+export type Report = { attempt: number; checks: Check[] }
+export type Run = {
+  id: string
+  text: string
+  ticket: string
+  status: string
+  created: number
+  repairs: number
+  mode: Mode
+  base_version: number
+  events: Notice[]
+  result: {
+    draft?: string
+    usage?: { input_tokens: number; output_tokens: number; calls: number }
+    plan?: { goal: string; tasks: string[]; acceptance: string[] }
+    reports?: Report[]
+    files?: string[]
+    version?: number
+    error?: string
+    suite?: { steps: { action: string; target: string; value: string }[]; width: number }[]
+  }
+}
+export type Detail = Project & {
+  runs: Run[]
+  versions: { number: number; commit: string; created: number; run_id: string }[]
+}
+export type Target = {
+  version: number
+  target: string
+  label: string
+  line: number
+  col: number
+  tag: string
+}
+export type Operation = {
+  mode: Mode
+  text: string
+  rules?: string
+  amend?: boolean
+  restore?: number
+  selection?: Target
+  static?: boolean
+}
+export type Snapshot = { number: number; html: string; files: Record<string, string> }
+
+export const finalStates = [
+  'delivered',
+  'failed',
+  'cancelled',
+  'planned',
+  'answered',
+  'clarify',
+  'blocked',
+  'superseded',
+]
+export const statusText: Record<string, string> = {
+  queued: '等待执行',
+  waiting: '排队中',
+  running: '已领取',
+  routing: '理解需求',
+  planning: '规划中',
+  developing: '开发中',
+  checking: '工程自检',
+  reviewing: '补充测试',
+  testing: '验收中',
+  repairing: '自动修复',
+  publishing: '保存版本',
+  delivered: '已交付',
+  failed: '未通过',
+  cancelled: '已停止',
+  planned: '计划就绪',
+  answered: '已答复',
+  clarify: '需要补充',
+  blocked: '已暂停',
+  superseded: '需求已更新',
+}
+
+export async function api<T>(path: string, body?: unknown, method?: string): Promise<T> {
+  const send = () =>
+    fetch('/api' + path, {
+      method: method || (body ? 'POST' : 'GET'),
+      headers: { 'Content-Type': 'application/json', 'X-Atoms-Client': 'workbench' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(32000),
+    })
+  const retryable = !body || !!(body as { request_id?: string }).request_id
+  let res
+  try {
+    res = await send()
+  } catch (e) {
+    if (!retryable) throw e
+  }
+  if (!res || (res.status >= 500 && retryable)) {
+    await new Promise((r) => setTimeout(r, 650))
+    res = await send()
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw Error(
+      typeof data?.detail === 'string' ? data.detail : '连接失败，请稍后重试（' + res.status + '）',
+    )
+  }
+  return res.json()
+}
+type State = {
+  settings: Settings | null
+  projects: Project[]
+  project: Detail | null
+  busy: boolean
+  error: string
+  init: () => Promise<void>
+  navigate: (id?: string, move?: boolean) => Promise<void>
+  refresh: (id: string) => Promise<void>
+  submit: (op: Operation) => Promise<void>
+  stop: (id: string) => Promise<void>
+  warn: (msg: string) => void
+}
+let nav = 0
+let request = 0
+export const useApp = create<State>((set, get) => ({
+  settings: null,
+  projects: [],
+  project: null,
+  busy: false,
+  error: '',
+  warn: (error) => set({ error }),
+  init: async () => {
+    try {
+      set({ settings: await api<Settings>('/session') })
+      await get().navigate(location.pathname.split('/p/')[1], false)
+    } catch (e) {
+      get().warn((e as Error).message)
+    }
+  },
+  navigate: async (id, move = true) => {
+    const seq = ++nav
+    if (move) history.pushState(null, '', id ? '/p/' + id : '/')
+    set({ error: '', busy: true })
+    try {
+      const [projects, project] = await Promise.all([
+        api<Project[]>('/projects'),
+        id ? api<Detail>('/projects/' + id) : Promise.resolve(null),
+      ])
+      if (seq === nav) set({ projects, project })
+    } catch (e) {
+      if (seq === nav) set({ project: null, error: (e as Error).message })
+    } finally {
+      if (seq === nav) set({ busy: false })
+    }
+  },
+  refresh: async (id) => {
+    const n = ++request
+    try {
+      const project = await api<Detail>('/projects/' + id)
+      if (get().project?.id === id && request === n) set({ project })
+    } catch (e) {
+      get().warn((e as Error).message)
+    }
+  },
+  submit: async (op) => {
+    const { busy, project } = get()
+    if (busy) return
+    set({ busy: true, error: '' })
+    try {
+      const { id } = await api<{ id: string }>(
+        project ? '/projects/' + project.id + '/operations' : '/projects',
+        { ...op, request_id: crypto.randomUUID() },
+      )
+      if (!project) await get().navigate(id)
+      else await get().refresh(id)
+    } catch (e) {
+      get().warn((e as Error).message)
+      throw e
+    } finally {
+      set({ busy: false })
+    }
+  },
+  stop: async (id) => {
+    try {
+      await api('/runs/' + id + '/cancel', {})
+      if (get().project) await get().refresh(get().project!.id)
+    } catch (e) {
+      get().warn((e as Error).message)
+    }
+  },
+}))

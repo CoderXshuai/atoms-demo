@@ -1,6 +1,6 @@
 # Atoms Demo 开发文档 v2.0
 
-**试用入口**　[打开工作台](https://atoms-demo-rho.vercel.app) · [启动和运行说明](DEVELOPMENT.md) · [逐项验收记录](VERIFICATION.md)
+**试用入口**　[打开工作台](https://atoms-demo-rho.vercel.app) · [启动和运行说明](DEVELOPMENT.md) · [逐项验收记录](VERIFICATION.md) · [无匹配模板的开发与验收复核](AUDIT.md)
 
 Atoms Demo 是一个通过对话开发全栈应用的工作台。用户描述需求，查看运行结果，点选页面元素继续修改。平台保存每次通过验收的源码、规则和证据，可以恢复历史版本或导出完整工程。
 

@@ -280,3 +280,24 @@ def test_reload_requires_visible_result_then_actual_removal(tmp_path):
     assert "仍显示旧值" in rows[1]["actual"]
     with pytest.raises(ValueError, match="watchRemoval"):
         bind_browser_checks([dict(cases[0], steps=cases[0]["steps"][:-1])], {})
+
+
+def test_wait_distinguishes_incorrect_text_from_missing_targets(tmp_path):
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<div id="root"><b data-test="shown">15</b><input data-test="empty" value="">
+        <div data-test="multiple">15</div><div data-test="multiple">20</div></div>"""
+    cases = [
+        dict(
+            title=target,
+            steps=[dict(action="wait", target=target, value="30")],
+            target="shown",
+            contains=True,
+            expected="30",
+            width=390,
+        )
+        for target in ("shown", "empty", "missing", "multiple")
+    ]
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert not any(r["passed"] for r in rows)
+    assert [r["category"] for r in rows] == ["business", "business", "locator", "locator"]
+    assert 'observed "15"' in rows[0]["actual"] and 'observed ""' in rows[1]["actual"]

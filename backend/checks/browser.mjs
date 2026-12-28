@@ -299,6 +299,25 @@ try {
             matched = await stillVisible(s)
             if (!matched) await page.waitForTimeout(100)
           }
+          if (!matched && s.action === 'wait' && !inFlight.size && !runtimeErrors.length) {
+            // An unambiguous, settled control with the wrong value is a failed
+            // assertion. A missing, hidden or ambiguous target still needs evidence.
+            const values = await visibleValues(el)
+            if (values.length === 1 && (await el.count()) === 1 && !tableSpec(s.value || '')) {
+              await page.waitForTimeout(120)
+              const current = await visibleValues(el)
+              matched = await stillVisible(s)
+              if (
+                !matched && !inFlight.size && !runtimeErrors.length &&
+                current.length === 1 && current[0] === values[0] && (await el.count()) === 1 &&
+                await el.evaluate((node) => !node.matches('input[type=password]'))
+              ) {
+                const expected = JSON.stringify(s.value.slice(0, 110))
+                const observed = JSON.stringify(current[0].slice(0, 110))
+                throw Error('Visible ' + s.target + ' expected ' + expected + ', observed ' + observed)
+              }
+            }
+          }
           if (!matched)
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
           seen.add(JSON.stringify([s.target, s.value]))

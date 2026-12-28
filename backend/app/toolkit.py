@@ -2,7 +2,7 @@
 
 import re
 
-from .workspace import ROOT, allowed
+from .workspace import CATALOG, ROOT, allowed, read_tree
 
 GUIDES = {
     "dashboard": "时间筛选、统计卡片和可访问的趋势图",
@@ -11,7 +11,7 @@ GUIDES = {
     "pricing": "整数分计价、折扣与边界测试",
 }
 READ = {"read", "search", "diff", "guide"}
-EDIT = {"write", "patch", "delete", "reference", "pip", "npm", "check", "finish"}
+EDIT = {"write", "patch", "delete", "reference", "pip", "npm", "check", "command", "finish"}
 
 
 def register(role, standalone=False):
@@ -27,7 +27,23 @@ def allow(role, tool, standalone=False):
         raise ValueError("角色或当前项目未授权该工具，请直接实现所需业务。")
 
 
+CHECKS = {
+    "api-contract": "OpenAPI → TypeScript",
+    "backend-tests": "pytest / Alembic / Ruff",
+    "frontend-tests": "Vitest / ESLint / TypeScript / Vite",
+    "mount": "浏览器挂载",
+}
+
+
 def guide(name):
+    key, _, relative = name.partition("/")
+    if key in CATALOG:
+        samples = read_tree(ROOT / "references" / key)
+        if not relative:
+            return sorted(samples)
+        if not allowed(relative) or relative not in samples:
+            raise ValueError("Unknown reference path")
+        return samples[relative][:6500]
     if name not in GUIDES:
         raise ValueError("Unknown guide")
     return (ROOT / "guides" / (name + ".md")).read_text(encoding="utf8")[:4000]

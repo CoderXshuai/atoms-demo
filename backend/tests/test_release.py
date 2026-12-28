@@ -409,3 +409,71 @@ for row in items["data"]:
 assert sorted(seen)==[1,2]"""
     runner = Runner(program(src), lambda *args: dict(code=200, data=[{"id": 2}, {"id": 1}]), None)
     assert runner.run()[1] == "pass"
+
+
+def test_native_tool_and_compatibility_gateway(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from app.agents import Agents
+    from app.coding import Batch
+    from app.toolkit import guide
+
+    assert "APIRouter" in guide("stock/backend/app/catalog.py")
+    with pytest.raises(ValueError):
+        guide("stock/../../.env")
+
+    expected = Batch(
+        progress="read",
+        actions=[dict(tool="read", path="frontend/src/App.tsx", find="1", value="")],
+    )
+    data = {"可用工具": ["read"]}
+
+    def invoke(**params):
+        tool = params["tools"][0]
+        assert tool["parameters"]["$defs"]["Tool"]["properties"]["tool"]["enum"] == ["read"]
+        assert params["tool_choice"]["name"] == tool["name"] == "workspace_tools"
+        return SimpleNamespace(
+            usage=None,
+            output=[
+                SimpleNamespace(
+                    type="function_call", name=tool["name"], arguments=expected.model_dump_json()
+                )
+            ],
+        )
+
+    role = Agents.__new__(Agents)
+    role.api = SimpleNamespace(responses=SimpleNamespace(create=invoke))
+    role.config = SimpleNamespace(openai_model="mock")
+    role.lock = threading.Lock()
+    role.usage = dict(calls=0, input_tokens=0, output_tokens=0)
+    monkeypatch.setenv("ATOMS_TOOL_MODE", "auto")
+    assert role.ask(Batch, "read", data) == expected
+    assert role.usage["nativeCalls"] == 1 and role._pending_tokens == 0
+    role.api.responses.create = lambda **kw: SimpleNamespace(usage=None, output=[])
+    role.api.responses.parse = lambda **kw: SimpleNamespace(usage=None, output_parsed=expected)
+    assert role.ask(Batch, "read", data) == expected
+    assert (
+        role.usage["structuredFallback"] and role.usage["calls"] == 3 and role._pending_tokens == 0
+    )
+    assert role.ask(Batch, "read", data) == expected and role.usage["calls"] == 4
+
+
+def test_check_commands_cannot_run_arbitrary_text():
+    from types import SimpleNamespace
+
+    from app.coding import Batch, edit
+    from app.workspace import base
+
+    files = base()
+    actions = [
+        dict(tool="command", path="anything-else", find="", value=""),
+        dict(tool="finish", path="", find="", value=""),
+    ]
+    role = SimpleNamespace(ask=lambda *_: Batch(progress="check", actions=actions))
+    calls = []
+    assert not edit(role, {}, files, files.copy(), [], lambda: calls.append(1))[0]
+    assert not calls
+    actions[0]["path"] = "frontend-tests"
+    assert edit(role, {}, files, files.copy(), [], lambda: calls.append(1))[0]
+    assert calls == [1]

@@ -26,6 +26,7 @@ class Tool(BaseModel):
         "npm",
         "pip",
         "check",
+        "command",
         "finish",
     ]
     path: str
@@ -214,11 +215,16 @@ def feedback(files, tool, old, windows):
         new = source.replace(tool.find, tool.value, 1)
     else:
         new = tool.value
-    if name.startswith("backend/migrations/") and re.search(
-        r"(?i)\b(drop_|truncate|delete\s+from|drop\s+table|alter_column)",
-        new.partition("def downgrade")[0],
+    if name.startswith("backend/migrations/") and (
+        risk := re.search(
+            r"(?i)\b(drop_|truncate|delete\s+from|drop\s+table|alter_column)",
+            new.partition("def downgrade")[0],
+        )
     ):
-        raise ValueError("Potential data loss. Only additive migrations are automatic.")
+        line = 1 + new.count("\n", 0, risk.start())
+        raise ValueError(
+            f"Potential data loss at line {line}: {risk[0]}. Only additive migrations are automatic."
+        )
     validate({**files, name: new})
     files[name] = new
     return "revision " + hash_of(new)[:12]
@@ -247,7 +253,17 @@ def edit(roles, request, files, old, previous, check):
     dialogue = {
         "任务": request,
         "可用工具": sorted(toolkit.register("ER", standalone)),
-        "只读范例": toolkit.GUIDES,
+        "只读范例": {**toolkit.GUIDES, **{k: v[0] for k, v in CATALOG.items()}},
+        "可核查的命令": toolkit.CHECKS,
+        "已有迁移摘要": {
+            k: "\n".join(
+                s[:150]
+                for s in val.splitlines()
+                if s.strip().startswith(("revision", "down_revision"))
+            )[:380]
+            for k, val in files.items()
+            if k.startswith("backend/migrations/versions/")
+        },
         "目录及版本": summary(files),
         "参考库": {} if standalone else {k: v[0] for k, v in CATALOG.items()},
         "模型": files.get("backend/app/models.py", "")[:3000],
@@ -289,7 +305,9 @@ def edit(roles, request, files, old, previous, check):
         "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"
         "作为唯一写代码的 ER。按模块使用工具，能一次完成就同批 write 多个文件并以 finish 结束。progress 写实际工程动作。"
         "参数 path 是相对路径，find 指定 patch 唯一原文或 search 关键词或 read 起始行，value 为原始源代码或替换内容，未使用的参数填空字符串。"
-        "guide 只读查看范例，path 为范例名。多条 patch 一次原子应用，任何一条冲突整组不生效。"
+        "guide 只读查看范例，path 为范例名或范例名/相对路径。从头开发时可借鉴片段，不能安装业务模块。"
+        "command 的 path 只允许可核查的命令标识，运行包含该项的完整检查。多处 patch 可与 write 按顺序混排，冲突时本批次一起回滚。"
+        "迁移仅允许新增表、带默认值的新列、兼容的索引。不准修改旧字段、清理已有数据或移除约束。看过的迁移修订号不必反复读取。"
         "read/search/diff 查看上下文，write 覆盖，patch 局部修改，delete 删除，reference 的 path 为模块名，npm 或 pip 的 path 是包名。"
         "check 触发实际工程检查并返回结果，finish 后仍有最终编译自检。禁止更改测试目标。"
         "frontend/src/http.ts、backend/app/db.py、backend/app/main.py、backend/tests/test_boot.py、AGENTS.md、原有迁移与锁文件只读，禁止写入。"
@@ -314,7 +332,9 @@ def edit(roles, request, files, old, previous, check):
             if tool.tool == "finish":
                 ready = not failed
                 break
-            if tool.tool == "check":
+            if tool.tool in ("check", "command"):
+                if tool.tool == "command" and tool.path not in toolkit.CHECKS:
+                    raise ValueError("未知工程检查，禁止提供自定义 shell 文本")
                 if failed:
                     break
                 if rollback is not None:
@@ -322,7 +342,7 @@ def edit(roles, request, files, old, previous, check):
                 check()
                 if rollback is not None:
                     rollback = files.copy()
-                value = "工程自检已通过"
+                value = toolkit.CHECKS.get(tool.path, "工程自检") + " 已通过"
             elif tool.tool in ("npm", "pip"):
                 from .packages import add
 
@@ -332,7 +352,7 @@ def edit(roles, request, files, old, previous, check):
                 value = feedback(files, tool, old, observations)
             observations.append({"tool": tool.tool, "path": tool.path, "result": value})
         except (ValueError, KeyError, BuildError) as exc:
-            if rollback is not None and tool.tool != "check":
+            if rollback is not None and tool.tool not in ("check", "command"):
                 files.clear()
                 files.update(rollback)
                 return (

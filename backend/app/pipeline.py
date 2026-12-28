@@ -368,6 +368,9 @@ def perform(flow, parent):
             if parent:
                 ctx["关联代码"] = coding.toolkit.retrieve(original, ctx["用户"], "Leader")
             if needs_model:
+                ctx["可参考的已实现模块"] = {
+                    name: entry[0] for name, entry in coding.CATALOG.items()
+                }
                 ctx["约定"] = (
                     "围绕用户目标制定可复测的控件与业务约定，保持已有功能，优先复用合适的参考模块。"
                 )
@@ -436,6 +439,8 @@ def perform(flow, parent):
                     "collection": "复用通用清单模块。",
                     "console": "复用商品与订单模块。",
                 }[direction["strategy"]]
+                if len(state["plan"].get("work", {}).get("stages", [])) > 1:
+                    message = "按阶段从基础工程开发，保留参考库供查阅。"
             if update(
                 "ER",
                 "workspace",

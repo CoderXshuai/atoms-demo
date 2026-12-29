@@ -37,7 +37,10 @@ const inspectPage = (page) =>
       const region = el.closest('section,fieldset,[role=region]')
       const titles = region ? [...region.querySelectorAll('h1,h2,h3,h4,legend')].filter(visible) : []
       if (titles.length === 1) item.heading = titles[0].innerText.trim().slice(0, 90)
-      const row = el.querySelector('article,li,tbody tr,[role=row],[role=listitem],[data-test$="-row"],[data-test$="-item"]')
+      // A section containing a list is not itself that list. Keep unlabelled
+      // wrappers (e.g. tbody) while stopping at the nearest inspected control.
+      const row = [...el.querySelectorAll('article,li,tbody tr,[role=row],[role=listitem],[data-test$="-row"],[data-test$="-item"]')]
+        .find((n) => n.parentElement.closest('[data-test]') === el && visible(n))
       if (row) item.row = row.getAttribute('data-test') || row.localName
       result.push(item)
     }

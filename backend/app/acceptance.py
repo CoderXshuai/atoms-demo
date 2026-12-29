@@ -229,22 +229,32 @@ def check_display_examples(cases, plan, goal, dom):
     proofs = plan.get("requirements", [])
     if not proofs or any(link["proof"] != "visible" for link in proofs):
         return
-    known = {n["test"] for n in dom if n.get("row")}
-    known.update(n["row"] for n in dom if n.get("row"))
+    # Older checkpoints labelled every ancestor of a row as a list, including
+    # the page itself. Keep the row and its list, not the surrounding landmarks.
+    collection = re.compile(r"(?:^|[-_])(list|items?|rows?|cards?|grid)(?:$|[-_])", re.I)
+    owners = {n["row"] for n in dom if n.get("row") and collection.search(n["test"])}
+    known = {n["row"] for n in dom if n.get("row")}
+    for node in dom:
+        if not node.get("row") or node.get("tag") in ("main", "body"):
+            continue
+        if node.get("tag") == "section" and node["row"] in owners:
+            continue
+        known.add(node["test"])
     for case in cases:
         if any(s["action"] != "wait" for s in case["steps"]):
             continue
-        for item in [*case["steps"], dict(target=case["target"], value=case["expected"])]:
+        items = [*case["steps"], dict(target=case["target"], value=case["expected"])]
+        for i, item in enumerate(items, 1):
             text, target = item["value"], item["target"]
-            if target not in known and not re.search(
-                r"(?:^|[-_])(list|items?|rows?|cards?|grid)(?:$|[-_])", target, re.I
-            ):
+            if target not in known and not collection.search(target):
                 continue
             if text == "NONEMPTY" or text.startswith("MIN_ROWS:"):
                 continue
             if text not in goal and text not in "\n".join(plan["acceptance"]):
+                where = "最终断言" if i == len(items) else f"第 {i} 步"
                 raise ValueError(
-                    f"{target} 使用了未约定的示例文案。保留标准和条目下限，"
+                    f"「{case['title'][:40]}」{where} {target} 使用了未约定的示例文案。"
+                    "标题请定位到所在标题或区块，不要定位到列表。保留标准和条目下限，"
                     "按最少条数用 MIN_ROWS:数字 检查列表，按 NONEMPTY 核对展示内容。"
                 )
 

@@ -79,6 +79,51 @@ def test_only_agreed_examples_can_be_required_in_a_static_list():
         acceptance.check_display_examples([check([], "三国演义")], plan, "列出书籍", catalog)
 
 
+def test_nested_list_does_not_turn_page_or_section_into_records_on_resume():
+    plan = {"acceptance": ["展示目录"], "requirements": [{"proof": "visible"}]}
+    dom = [
+        dict(test="home", tag="main", row="book-item"),
+        dict(test="catalog", tag="section", row="book-item"),
+        dict(test="book-list", tag="div", row="book-item"),
+        dict(test="book-item", tag="article"),
+    ]
+    draft = dict(
+        check(
+            [step("wait", "关于我们", "home"), step("wait", "本周推荐", "catalog")], "MIN_ROWS:2"
+        ),
+        target="book-list",
+    )
+    acceptance.check_display_examples([draft], plan, "展示目录", dom)
+    for target in ["book-list", "book-item"]:
+        wrong = dict(draft, steps=[step("wait", "三国演义", target)])
+        with pytest.raises(ValueError, match="第 1 步 .*示例文案"):
+            acceptance.check_display_examples([wrong], plan, "展示目录", dom)
+    with pytest.raises(ValueError, match="最终断言 .*示例文案"):
+        acceptance.check_display_examples([dict(draft, expected="红楼梦")], plan, "展示目录", dom)
+
+
+def test_browser_assigns_rows_only_to_nearest_control(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    files = assemble([])
+    files["frontend/src/App.tsx"] = """export default function App() {
+      return <main data-test="home"><section data-test="catalog"><h2>Books</h2>
+        <div data-test="titles"><div><article data-test="volume">Story</article></div></div>
+        <table data-test="prices"><tbody><tr><td>12</td></tr></tbody></table>
+      </section></main>
+    }"""
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    dom = execute(cfg, files, "build")["surface"]["dom"]
+    rows = {n["test"]: n["row"] for n in dom if n.get("row")}
+    assert rows == {"titles": "volume", "prices": "tr"}
+
+
 def test_response_id_must_match_value_and_type_and_cannot_prove_calculation():
     from checks.probe import scenario
 

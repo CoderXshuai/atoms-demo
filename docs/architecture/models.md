@@ -8,12 +8,12 @@
 | --- | --- | --- | --- |
 | Router 提取原文、分类 | `ROUTER_MODEL` | `gpt-6-luna` | 0.10 / 0.50 |
 | Leader 规划业务规则、阶段和验收条件 | `ATOMS_LEADER_MODEL` | `gpt-6.3-astra` | 8 / 40 |
-| Engineer 读写文件、联调和修复 | `ATOMS_ENGINEER_MODEL` | `gpt-6.2-sol` | 2 / 10 |
+| Engineer 读写文件、联调和修复 | `ATOMS_ENGINEER_MODEL` | `gpt-6.1-sol` | 2 / 10 |
 | QA 设计场景、编写脚本和核对证据 | `ATOMS_QA_MODEL` | `gpt-6.1-terra` | 1 / 5 |
-| Leader 的轻量工作 | `ATOMS_LIGHT_LEADER_MODEL` | `gpt-6.2-sol` | 2 / 10 |
-| 基础模型，用于型号不可用时的回退 | `OPENAI_MODEL` | `gpt-6.2-sol` | 2 / 10 |
+| Leader 的轻量工作 | `ATOMS_LIGHT_LEADER_MODEL` | `gpt-6.1-sol` | 2 / 10 |
+| 基础模型，用于型号不可用时的回退 | `OPENAI_MODEL` | `gpt-6.1-sol` | 2 / 10 |
 
-[GPT‑6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) 与 [GPT‑6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 的短上下文标准价相同。Engineer 沿用已在工作台验证过的 6.2 Sol。路由选择目录中的 [GPT‑6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)。
+Engineer、Leader 的轻量任务和基础回退统一使用 [GPT‑6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)。完整规划仍由 Astra 负责，QA 使用 Terra，路由使用 [GPT‑6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)。
 
 型号和单价取自 [OpenAI 模型目录](https://developers.openai.com/api/docs/models/)和[标准价](https://developers.openai.com/api/docs/pricing/)，记录于 2026-12-29。模型名为服务端配置，本地可沿用自己的兼容端点。不同账号的可用型号、缓存命中、长上下文和服务层级会改变账单。
 
@@ -23,7 +23,7 @@
 
 ## 同一轮用量的估算
 
-用一次从零创建全栈项目的实测 token 数重算。下表固定调用量和上下文，按未缓存短上下文标准价计算，仅用于比较。原配置中 [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) 和 [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) 分别负责路由和测试，其余两项用 Sol。
+以下为切换型号前的历史用量，按上表单价重算，不代表新型号实跑的效果。下表固定调用量和上下文，按未缓存短上下文标准价计算，仅用于比较。原配置中 [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) 和 [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) 分别负责路由和测试，其余两项用 Sol。
 
 | 角色 | 输入 / 输出 | 原配置（美元） | 新配置（美元） |
 | --- | --- | ---: | ---: |

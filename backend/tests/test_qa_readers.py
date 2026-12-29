@@ -200,6 +200,34 @@ def test_repair_does_not_print_the_checker_language():
     assert leaked_assertion({path: "<p>{amount} 元</p>"}, {}, "显示记录") is None
 
 
+def test_initial_visibility_does_not_demand_prefilled_input():
+    cases = [check([step("wait", "NONEMPTY", "q")])]
+    controls = [dict(test="q", tag="input", type="text", empty=True)]
+    plan = {
+        "acceptance": ["初始页面存在数量输入框与确认按钮"],
+        "requirements": [{"proof": "visible"}],
+    }
+    prepared, audit = qa.prepare(cases, controls, "填写数量后提交", plan)
+    assert prepared[0]["steps"][0]["readAs"] == "editable" and audit
+    assert prepared[0]["steps"][0]["value"] == "NONEMPTY"
+    for text in ("输入框初始值为 1", "默认填入 42", "必须非空", "自动填入当天日期"):
+        assert qa.prepare(cases, controls, text, plan) == (cases, [])
+    assert qa.prepare([check([step("wait", "42", "q")])], controls, "", plan)[1] == []
+    assert (
+        qa.prepare(
+            [check([step("click", "", "go"), step("wait", "NONEMPTY", "q")])],
+            controls,
+            "",
+            plan,
+        )[1]
+        == []
+    )
+    assert qa.prepare(cases, controls * 2, "", plan) == (cases, [])
+    assert qa.prepare(
+        cases, controls, "", {**plan, "requirements": [{"proof": "calculation"}]}
+    ) == (cases, [])
+
+
 def test_generic_api_rejection_keeps_status_exact_fields_and_zero_writes():
     from checks.probe import matches_scenario
 
@@ -226,6 +254,28 @@ def test_generic_api_rejection_keeps_status_exact_fields_and_zero_writes():
         assert not matches_scenario(case, response(text))
     assert not matches_scenario(case, response("数量必须为正数", 400))
     assert not matches_scenario(case, response("数量必须为正数", count=1))
+
+
+def test_real_browser_requires_operable_input_on_a_blank_form(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<input data-test="q"><input data-test="off" disabled>
+        <input data-test="locked" readonly><div data-test="fake">Edit</div>"""
+    plan = {"acceptance": ["可见输入框"], "requirements": [{"proof": "visible"}]}
+    targets = ["q", "off", "locked", "fake"]
+    dom = [dict(test=t, tag="input", type="text", empty=True) for t in targets]
+    draft = [dict(check([], "NONEMPTY"), target=t, title=t) for t in targets]
+    cases, _ = qa.prepare(draft, dom, "输入数量", plan)
+    cases.append(dict(draft[0], title="explicitly require a nonempty value"))
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, False, False, False], rows
 
 
 def test_real_browser_checks_bound_units_and_fills_before_nonempty(tmp_path):

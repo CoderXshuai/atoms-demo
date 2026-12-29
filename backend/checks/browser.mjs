@@ -197,6 +197,18 @@ function matchRecords(records, wanted, units = {}) {
 
 const structured = (value) => /^(ROWS:|MIN_ROWS:|NONEMPTY$)/.test(value)
 const readStructured = async (el, value, readAs, before, units) => {
+  if (readAs === 'editable') {
+    const ok = await el.evaluateAll((nodes) => {
+      if (nodes.length !== 1) return false
+      const n = nodes[0]
+      const r = n.getBoundingClientRect()
+      return n.matches('input:not([type=password]):not([type=hidden]),textarea') &&
+        !n.matches(':disabled,:read-only') && !n.closest('[inert],[aria-disabled=true]') &&
+        n.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+        getComputedStyle(n).pointerEvents !== 'none' && r.width > 0 && r.height > 0
+    })
+    return { ok, actual: ok ? '输入框可见且可填写' : '输入框不可用或不唯一' }
+  }
   if (readAs === 'headings') {
     const titles = await el.evaluateAll((nodes) => {
       const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })

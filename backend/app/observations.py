@@ -152,6 +152,19 @@ def prepare(cases, controls, goal, plan=None):
             reasons.append("逐行核对完整数值与精度，仅识别需求已约定的单位")
         links = (plan or {}).get("requirements", [])
         proofs = {links[r - 1]["proof"] for r in case.get("rules", []) if 0 < r <= len(links)}
+        criteria = (plan or {}).get("acceptance", [])
+        scoped = " ".join(criteria[i - 1] for i in case.get("rules", []) if 0 < i <= len(criteria))
+        initial_control = (
+            proofs == {"visible"}
+            and all(s["action"] == "wait" for s in steps)
+            and re.search(r"输入框|文本框|输入控件", scoped)
+            and re.search(r"可见|看到|显示|存在|展示|提供|包含|含有|设有|可输入|可填写", scoped)
+            and not re.search(
+                r"初始值|默认|预填|预置|自动填|非空|不为空|已有内容|初始.*有值|prefill|initial value|NONEMPTY",
+                goal + scoped,
+                re.I,
+            )
+        )
         actions = set()
         readings = {}
         for i, item in enumerate(
@@ -159,6 +172,15 @@ def prepare(cases, controls, goal, plan=None):
         ):
             if item["action"] == "wait" and case.get("contains"):
                 mode = display_reader(item["value"], item["target"], proofs, goal, actions)
+                node = known.get(item["target"], {})
+                if (
+                    initial_control
+                    and item["value"] == "NONEMPTY"
+                    and node.get("empty")
+                    and node.get("tag") in ("input", "textarea")
+                    and node.get("type") not in ("password", "hidden")
+                ):
+                    mode = "editable"
                 if mode and (mode != "headings" or all(s["action"] == "wait" for s in steps)):
                     readings[i] = mode
                     if i == len(steps):
@@ -170,6 +192,8 @@ def prepare(cases, controls, goal, plan=None):
             reasons.append("按需求分别核对每个可见标题，不要求相邻排版")
         if "validation" in readings.values():
             reasons.append("检查提交后新出现的错误提示，保留原有的写入检查")
+        if "editable" in readings.values():
+            reasons.append("初始页面只要求输入框可见可用，单独核对填写后的值")
         for i, step in enumerate(steps):
             if step["action"] != "wait" or not step["value"]:
                 continue

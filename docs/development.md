@@ -1,6 +1,6 @@
 # Atoms Demo 运行与验收手册
 
-[工作台](https://atoms-demo-rho.vercel.app) · [v2.0 设计基线](README.md)
+[工作台](https://atoms-demo-rho.vercel.app) · [v2.0 设计基线](architecture/v2.md)
 
 工作台通过匿名会话区分项目。浏览器清除 Cookie 后不能再用原会话访问项目。建议测试使用合成数据。导出的工程包含源码、规则及迁移，不包含业务记录、模型密钥、数据库密码或工作台会话。
 
@@ -42,13 +42,13 @@
 
 ## Vercel
 
-[正式工作台](https://atoms-demo-rho.vercel.app/) 已启用服务端官方模型。关闭本机 Worker 后，新对话完整经过开发、独立验收、自动返修和发布。复测步骤、运行证据与限制见[云端交付记录](CLOUD.md)。
+[正式工作台](https://atoms-demo-rho.vercel.app/) 已启用服务端官方模型。关闭本机 Worker 后，新对话完整经过开发、独立验收、自动返修和发布。复测步骤、运行证据与限制见[云端交付记录](verification/cloud.md)。
 
 ### 正式站配置与发布
 
 1. 在目标 Vercel 项目核对团队、发布身份和 Git 作者。仓库的 `ops/deploy.ps1` 会在 Hobby 环境检查当前提交作者邮箱是否匹配项目所有者。它只从已提交的 HEAD 取构建清单。发布前核对访问控制代码、服务端配置、前端和迁移均在将要发布的提交内。
 2. PostgreSQL 连接写入服务端 `DATABASE_URL`，配置私有 Blob、Vercel Sandbox 访问和随机的 `WORKER_SECRET`。保留该凭据供队列签名与内部维护使用，关闭本机代理不需要删除它。正式站的体验码与模型凭据分开配置。
-3. 在 Production 的服务端敏感变量中设置独立的 `OPENAI_API_KEY`。使用官方地址时不设置本机的 `OPENAI_API_BASE`。本次使用 `ROUTER_MODEL=gpt-5.4-mini` 和 `OPENAI_MODEL=gpt-5.4`。在服务端环境中轮换密钥后重新部署，不要把密钥写进前端构建变量、命令行参数、仓库或项目规则。
+3. 在 Production 的服务端敏感变量中设置独立的 `OPENAI_API_KEY`。使用官方地址时不设置本机的 `OPENAI_API_BASE`。按[模型分配与预算](architecture/models.md)设置 `OPENAI_MODEL`、`ROUTER_MODEL`、`ATOMS_LEADER_MODEL`、`ATOMS_LIGHT_LEADER_MODEL`、`ATOMS_ENGINEER_MODEL` 和 `ATOMS_QA_MODEL`。角色模型不可用时，本轮记录该型号并回到基础模型。欠费、超时或格式错误不触发降级。在服务端环境中轮换密钥后重新部署，不要把密钥写进前端构建变量、命令行参数、仓库或项目规则。
 4. 发布后确认工作台域名已指向目标构建。如需应用平台迁移，在受信任的维护环境配置与正式站匹配的 `WORKER_SECRET` 及准确的 HTTPS `WORKER_URL`，从仓库根目录执行下面的命令。`--init` 仅向目标服务请求迁移，完成后退出。
 
 ```powershell
@@ -72,8 +72,8 @@ try {
 ## 执行与恢复
 
 - 在 `backend/app/main.py` 建立 Operation、Ticket 和 Run。独立请求排队。用户修订目标时复用 Ticket 并撤销旧 Run。仅补充复现步骤或回答未冻结的澄清问题时继续原 Run。`journal.py` 用数据库事务检查项目指针、基础版本、租约、序号、候选和套件。
-- `pipeline.py` 控制状态转移，`coding.py` 定义结构化工具。ER 可检索、按文件或补丁修改、引用模块、解析 npm/pip 依赖和触发检查。只有依赖解析阶段允许访问软件源，npm 禁止安装脚本，Python 限定二进制包。新增依赖和锁文件一起进入 Git。
-- QA 与 ER 并行准备测试，封存后补全场景，按候选执行 Playwright、HTTP 与数据库观测。明确提出视觉验收时，额外检查目标附近的小范围截图。只修改可确定的 JSX 文本和样式，动态表达式受保护。多实例节点提交前要求确认生效范围。
+- `pipeline.py` 控制状态转移，`coding.py` 定义结构化工具。Engineer 可检索、按文件或补丁修改、引用模块、解析 npm/pip 依赖和触发检查。只有依赖解析阶段允许访问软件源，npm 禁止安装脚本，Python 限定二进制包。新增依赖和锁文件一起进入 Git。
+- QA 与 Engineer 并行准备测试，封存后补全场景，按候选执行 Playwright、HTTP 与数据库观测。明确提出视觉验收时，额外检查目标附近的小范围截图。只修改可确定的 JSX 文本和样式，动态表达式受保护。多实例节点提交前要求确认生效范围。
 - 工程自检、定位补证和环境重试独立于两轮 QA 返修。回归须缩小失败范围。重新规划保留业务标准与已用预算。最终失败保留稳定版。测试用例、预期、结果和 Git 提交关联在同一个 Run 上。要求人工确认视觉效果时，功能断言全部通过后才出现局部截图和确认入口。确认只对该候选生效。
 - 用户偏好保存到平台库，`AGENTS.md` 作为项目文件进入 Git。恢复时校验目标提交与压缩包，再检查与最新业务数据的兼容性。工作副本、草稿、正式实例和 QA 数据各自隔离，历史预览使用独立的临时数据。
 - 旧的 Still 计时器和历史单集合工程保留原有格式。新建全栈工程使用 `studio/base` 底座和 `studio/references` 参考模块。展示的示例名称与生成路径相区分。

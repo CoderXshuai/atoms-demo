@@ -44,6 +44,7 @@ export type Run = {
   events: Notice[]
   assignments?: { key: string; actor: string; status: string; execution: string; candidate?: string }[]
   result: {
+    routing?: { intent: string; parts?: { text: string }[] }
     sourceEvidence?: string
     restoredFrom?: number
     buildSeconds?: number
@@ -103,6 +104,9 @@ export type Run = {
       }
     }
     reports?: Report[]
+    qaCorrections?: { title: string; reasons: string[] }[]
+    qaRechecks?: { checks: Check[]; before: unknown[]; after: unknown[] }[]
+    qaFeedback?: string[]
     files?: string[]
     version?: number
     error?: string
@@ -170,13 +174,13 @@ export const finalStates = [
 export const statusText: Record<string, string> = {
   queued: '等待执行',
   waiting: '排队中',
-  running: '已领取',
+  running: '正在处理你的需求',
   routing: '理解需求',
   planning: '规划中',
   replanning: '调整实现方案',
   developing: '开发中',
-  checking: '工程自检',
-  reviewing: '补充测试',
+  checking: '正在试运行',
+  reviewing: '正在准备检查',
   testing: '验收中',
   confirming: '等待视觉确认',
   repairing: '自动修复',

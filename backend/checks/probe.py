@@ -92,7 +92,11 @@ def commerce(api):
     return "16/16"
 
 
-def scenario(case, api):
+class ReferenceErrorQA(ValueError):
+    """A broken observation does not justify changing the application."""
+
+
+def scenario(case, api, observations=None):
     import re
     from threading import Barrier
 
@@ -137,6 +141,23 @@ def scenario(case, api):
         if not isinstance(obj, str) or not re.fullmatch(r"[\x21-\x7e]{1,1024}", obj):
             raise ValueError("Invalid session response")
         return obj
+
+    assertions = json.loads(case["expected"])
+
+    def identifier(arg, before):
+        if not isinstance(arg, str) or not re.match(r"^\$\d+\.", arg):
+            return arg
+        ref = re.fullmatch(r"\$(\d+)\.([A-Za-z_]\w*)", arg)
+        if (
+            not ref
+            or int(ref[1]) >= before
+            or not re.fullmatch(r"(?:[a-zA-Z_]\w*_)?(?:id|uuid)|[a-z]\w*Id", ref[2])
+        ):
+            raise ReferenceErrorQA("无效的资源编号引用")
+        try:
+            return resource(ref)
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise ReferenceErrorQA("未能从先前响应读取资源编号") from exc
 
     for req in case["requests"]:
         path = re.sub(r"\$(\d+)\.(\w+)", lambda m: str(resource(m)), req["path"])
@@ -193,13 +214,25 @@ def scenario(case, api):
                 row["value"] = value
             except (KeyError, IndexError, TypeError, ValueError):
                 row["missing"] = True
+            expected = assertions[len(actual)].get("value")
+            if "value" in row and isinstance(expected, str) and re.match(r"^\$\d+\.", expected):
+                required = identifier(expected, len(responses))
+                # Only canonicalize after comparing the real value AND JSON type.
+                if type(required) is type(value) and required == value:
+                    row["value"] = expected
+                    if observations is not None:
+                        observations.append(
+                            f"第 {len(responses)} 步回读的资源编号与 {expected} 一致"
+                        )
+                else:
+                    row["referenceMismatch"] = True
         actual.append(row)
     if case["queries"]:
         with psycopg.connect() as db:
             db.read_only = True
             for query in case["queries"]:
                 stmt = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(query["table"]))
-                where = query["where"]
+                where = {k: identifier(v, len(responses) + 1) for k, v in query["where"].items()}
                 if where:
                     stmt += sql.SQL(" WHERE ") + sql.SQL(" AND ").join(
                         sql.SQL("{} IS NOT DISTINCT FROM %s").format(sql.Identifier(key))
@@ -314,9 +347,11 @@ def run(data, api, command):
                 )
             )
             continue
+        events = []
+        category = "business"
         try:
             if kind == "scenario":
-                actual = scenario(c, api)
+                actual = scenario(c, api, events)
             elif kind == "collection":
                 actual = collection(api)
             elif kind == "commerce":
@@ -341,6 +376,8 @@ def run(data, api, command):
                 actual = "ok" if api("health")["data"]["ok"] else "offline"
             else:
                 raise ValueError("unknown test")
+        except ReferenceErrorQA as exc:
+            actual, category = str(exc), "evidence"
         except Exception as exc:
             actual = str(exc)[:120] or type(exc).__name__
         passed = actual == c["expected"]
@@ -350,7 +387,8 @@ def run(data, api, command):
                 actual=actual,
                 expected=c["expected"],
                 passed=passed,
-                category="pass" if passed else "business",
+                category="pass" if passed else category,
+                observations=events,
             )
         )
     if ui:

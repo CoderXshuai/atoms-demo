@@ -102,7 +102,9 @@ def supports(case, proof):
         if proof == "persistence":
             return "reload" in steps[changed[0] + 1 :]
         if proof == "calculation":
-            return bool(re.search(r"\d", case["expected"]))
+            return not case["expected"].startswith("MIN_ROWS:") and bool(
+                re.search(r"\d", case["expected"])
+            )
         return proof in ("action", "rejection")
     if kind == "scenario":
         assertions = json.loads(case["expected"])
@@ -117,7 +119,12 @@ def supports(case, proof):
         if proof == "persistence":
             return writes and bool(case["queries"])
         if proof == "calculation":
-            return any("field" in a and re.search(r"\d", str(a["value"])) for a in assertions)
+            return any(
+                "field" in a
+                and not re.fullmatch(r"\$\d+\.\w+", str(a["value"]))
+                and re.search(r"\d", str(a["value"]))
+                for a in assertions
+            )
         return proof == "api" and any("field" in a for a in assertions)
     if kind == "script":
         # Scripts have already passed the restricted interpreter's assertion validation.
@@ -149,18 +156,130 @@ def coverage(cases, plan):
     ]
 
 
+def appearance_checks(plan):
+    """Attach measured browser evidence to visual requirements, never text proxies."""
+    result = []
+    for i, (criterion, link) in enumerate(
+        zip(plan.get("acceptance", []), plan.get("requirements", []), strict=False), 1
+    ):
+        if link["proof"] != "visible":
+            continue
+        source = " ".join(
+            plan.get("sources", [])[n - 1]
+            for n in link.get("sources", [])
+            if 0 < n <= len(plan.get("sources", []))
+        )
+        text = criterion + " " + source
+        options, labels = {}, []
+        if re.search(r"暖色|温暖的?(?:色|配色)|暖米色|warm (?:colors?|palette)", text, re.I):
+            options["warm"] = (
+                "background" if re.search(r"背景|底色|background", criterion, re.I) else True
+            )
+            labels.append("暖色配色")
+        ratio = re.search(r"对比度[^。；，]{0,16}?(\d+(?:\.\d+)?)\s*[:：]\s*1", criterion)
+        if ratio:
+            options["contrast"] = float(ratio[1])
+            labels.append("正文对比度至少 " + ratio[1] + " 比 1")
+        mobile = re.search(r"手机|移动端|窄屏|mobile", text, re.I)
+        if mobile and re.search(r"可读|易读|阅读|字号|文字|字体|不被裁切|readab", text, re.I):
+            size = re.search(
+                r"(?:正文|字号|字体)[^。；，]{0,12}?(?<![\d.])(\d{1,2})\s*px", criterion, re.I
+            )
+            options["readable"] = int(size[1]) if size else 0
+            labels.append("手机正文无横向裁切" + (f"，至少 {size[1]} 像素" if size else ""))
+        if options:
+            width = re.search(r"(?<!\d)([3-9]\d\d)\s*px", criterion, re.I)
+            result.append(
+                dict(
+                    title="外观检查 · " + "、".join(labels),
+                    target="page",
+                    selector="body",
+                    width=int(width[1]) if width and mobile else 390 if mobile else 1280,
+                    steps=[],
+                    contains=True,
+                    expected="、".join(labels),
+                    rules=[i],
+                    appearance=options,
+                )
+            )
+    return result
+
+
+def validate_rows(value):
+    if value.startswith("MIN_ROWS:") and not re.fullmatch(r"MIN_ROWS:([1-9]|[1-5][0-9]|60)", value):
+        raise ValueError("MIN_ROWS 仅允许 1 至 60 的整数")
+    if not value.startswith("ROWS:"):
+        return
+    rows = json.loads(value[5:])
+    if not (
+        isinstance(rows, list)
+        and 1 <= len(rows) <= 12
+        and all(
+            isinstance(row, list)
+            and 2 <= len(row) <= 8
+            and all(isinstance(field, str) and field.strip() for field in row)
+            for row in rows
+        )
+    ):
+        raise ValueError("ROWS 必须是非空二维数组，每行至少两个非空字段。")
+
+
+def check_display_examples(cases, plan, goal, dom):
+    """On read-only pages, invented list examples cannot become binding requirements."""
+    proofs = plan.get("requirements", [])
+    if not proofs or any(link["proof"] != "visible" for link in proofs):
+        return
+    known = {n["test"] for n in dom if n.get("row")}
+    known.update(n["row"] for n in dom if n.get("row"))
+    for case in cases:
+        if any(s["action"] != "wait" for s in case["steps"]):
+            continue
+        for item in [*case["steps"], dict(target=case["target"], value=case["expected"])]:
+            text, target = item["value"], item["target"]
+            if target not in known and not re.search(
+                r"(?:^|[-_])(list|items?|rows?|cards?|grid)(?:$|[-_])", target, re.I
+            ):
+                continue
+            if text == "NONEMPTY" or text.startswith("MIN_ROWS:"):
+                continue
+            if text not in goal and text not in "\n".join(plan["acceptance"]):
+                raise ValueError(
+                    f"{target} 使用了未约定的示例文案。保留标准和条目下限，"
+                    "按最少条数用 MIN_ROWS:数字 检查列表，按 NONEMPTY 核对展示内容。"
+                )
+
+
 def bind_browser_checks(cases, surface):
     """Only allow an explicit, single 503 on a real business route in the QA browser."""
     result = []
     for c in cases:
         item = dict(c)
         steps = item.get("steps", [])
+        validate_rows(item.get("expected", ""))
         for i, step in enumerate(steps):
-            if step["action"] == "watchRemoval":
+            if step["action"] == "wait" and not step["value"].strip():
+                raise ValueError("wait 必须包含可核验的非空预期，不能只等待控件出现。")
+            if step["action"] in ("wait", "watchRemoval", "watchUnchanged", "gone"):
+                validate_rows(step["value"])
+            if step["action"] in ("watchRemoval", "gone") and (
+                item.get("target") == step["target"]
+                and "".join(item.get("expected", "").split()) == "".join(step["value"].split())
+            ):
+                raise ValueError(
+                    "同一内容不可同时要求消失和保留。拒绝写入应使用 watchUnchanged 核对原列表不变。"
+                )
+            if step["action"] in ("watchRemoval", "watchUnchanged"):
                 if not step["value"].strip() or not any(
                     a["action"] in ("fill", "click", "select", "reload") for a in steps[i + 1 :]
                 ):
-                    raise ValueError("watchRemoval 必须在改变状态的操作之前观察非空旧文案。")
+                    raise ValueError(step["action"] + " 必须在改变状态的操作之前观察非空旧文案。")
+                if any(
+                    s["action"] in ("watchRemoval", "watchUnchanged")
+                    and s["target"] == step["target"]
+                    and s["action"] != step["action"]
+                    for s in steps
+                ):
+                    raise ValueError("不能要求同一控件既消失又保持不变。")
             # Preserve the original two-step format for previously sealed runs.
             if step["action"] == "gone":
                 if not step["value"].strip() or not any(
@@ -203,6 +322,19 @@ def validate_body_refs(value, step):
             r"token|password|secret|authorization|cookie|api_?key", ref[2], re.I
         ):
             raise ValueError("请求体只能引用前面步骤的非敏感资源标识。")
+
+
+def validate_id_ref(value, step):
+    if not isinstance(value, str) or not re.match(r"^\$\d+\.", value):
+        return
+    ref = re.fullmatch(r"\$(\d+)\.([A-Za-z_]\w*)", value)
+    if (
+        not ref
+        or not 0 < int(ref[1]) < step
+        or not re.fullmatch(r"(?:[a-zA-Z_]\w*_)?(?:id|uuid)|[a-z]\w*Id", ref[2])
+    ):
+        raise ValueError("动态断言只能引用先前请求返回的资源 ID，金额等预期须独立推导。")
+    validate_body_refs(value, step)
 
 
 def compile_cases(suite, surface, rules, require_parallel=False):
@@ -266,6 +398,7 @@ def compile_cases(suite, surface, rules, require_parallel=False):
                     raise ValueError("不得记录会话凭据")
                 wanted["field"] = field
                 wanted["value"] = parse_json(op.value_json, None)
+                validate_id_ref(wanted["value"], index)
                 meaningful = True
             elif op.value_json.strip():
                 raise ValueError("响应值缺少字段路径")
@@ -298,6 +431,8 @@ def compile_cases(suite, surface, rules, require_parallel=False):
                 or any(isinstance(x, (list, dict)) for x in where.values())
             ):
                 raise ValueError("数据库断言仅限已知业务表的列与常量相等条件。")
+            for value in where.values():
+                validate_id_ref(value, len(steps) + 1)
             rows.append({"table": obs.table, "where": where})
             expected.append({"table": obs.table, "count": obs.count})
             persisted |= writes and obs.count > 0
@@ -407,6 +542,7 @@ def design(roles, goal, plan, rules, surface, direction, existing, prior=(), use
         "field 使用响应 JSON 字段路径，数组用 0.id 等，value_json 填独立推导的精确 JSON 标量，字符串须含双引号。无需字段时两者均填空字符串。"
         "有计算必须验证具体数值，不能仅断言成功。涉及持久化时 observations 必须包含成功写入后的表记录数断言。"
         "where_json 填精确匹配的列值 JSON 对象字符串，{} 表示整表计数。不得用 SQL、脚本或未声明的字段。"
+        "回读时 value_json 和 where_json 中的 ID 可用完整字符串 $1.id 引用已创建资源。计费与数量直接用推算的常量。"
     )
     for _ in range(2):
         try:

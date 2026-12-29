@@ -740,6 +740,49 @@ h1 span {
 .role {
   margin-bottom: 18px;
 }
+.task-note {
+  color: #343761;
+  padding: 14px 16px;
+  border-radius: 4px 14px 14px;
+  border: 1px solid #e2e4f6;
+  background: #f7f8fe;
+}
+.task-note.done { background: #f4faf7; border-color: #d8eddf; color: #19634b; }
+.task-note.stalled { background: #fffbf3; border-color: #f0e2cc; color: #90511d; }
+.task-line, .task-facts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.task-line b { font-size: 14px; font-weight: 600; }
+.task-line time { font-size: 12px; color: #636784; margin-left: auto; font-variant-numeric: tabular-nums; }
+.task-note p {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: #52596e;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-note .task-wait { color: #636784; font-size: 12px; }
+.task-facts:not(:empty) { margin-top: 9px; font-size: 12px; }
+.task-steps {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 0;
+  margin: 15px 0 9px;
+  gap: 6px;
+  font-size: 12px;
+  color: #676b82;
+}
+.task-steps li { border-top: 3px solid #dfe2ec; padding-top: 6px; }
+.task-steps .past { border-color: #79b39e; color: #28674e; }
+.task-steps [aria-current] { border-color: #6257de; color: #4840b3; font-weight: 600; }
+.role.task-log > summary { padding: 12px 3px; color: #676b82; font-size: 13px; }
+.task-log .role { margin: 6px 0 8px 4px; }
+.task-log[open] .role:not([open]) > summary > svg:last-child { transform: rotate(-90deg); }
 .role summary,
 .reports summary {
   justify-content: flex-start;

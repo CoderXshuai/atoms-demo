@@ -15,7 +15,6 @@ import {
   ScrollText,
   ChevronRight,
   FileDiff,
-  LoaderCircle,
   SquareTerminal,
   Layers3,
   FlaskConical,
@@ -38,6 +37,7 @@ import {
 } from './api'
 import { Logo, Composer, Modal } from './main'
 import { Preview } from './preview'
+import { currentStep, problem, Progress, progressNote } from './progress'
 const Viewer = lazy(() => import('./editor'))
 
 function RunActions({ job, project }: { job: Job; project: Detail }) {
@@ -159,10 +159,11 @@ function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
     <div className="feed" ref={ref}>
       {turns.map((group) => {
         const r = group.at(-1)!
-        const entries = r.events.filter((e) => ['Leader', 'QA', 'ER'].includes(e.actor))
+        const entries = r.events.filter((e) => ['Router', 'Leader', 'QA', 'ER'].includes(e.actor))
         return (
           <div className="turn" key={r.id}>
             <div className="bubble">{r.text}</div>
+            <Progress run={r} />
             {group.length > 1 && (
               <details className="role">
                 <summary>
@@ -186,109 +187,111 @@ function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
                 ))}
               </details>
             )}
-            {['Leader', 'ER', 'QA'].map((actor) => {
-              const items = entries.filter((e) => e.actor === actor)
-              if (!items.length) return null
-              const Icon = actor === 'ER' ? SquareTerminal : actor === 'QA' ? FlaskConical : Layers3
-              return (
-                <details className="role" key={actor} open={r.id === p.active || r === p.runs.at(-1)}>
-                  <summary>
-                    <i className={'actor ' + actor}>
-                      <Icon />
-                    </i>
-                    {actor === 'ER' ? 'Engineer' : actor}
-                    <span>{actor === 'Leader' ? '规划' : actor === 'QA' ? '质量验收' : '工程开发'}</span>
-                    <ChevronDown />
-                  </summary>
-                  {items.map((e) => (
-                    <div className="entry" key={e.seq}>
-                      {e.message}
-                    </div>
-                  ))}
-                  {actor === 'Leader' && r.result.plan && (
-                    <div className="entry">
-                      <b>验收标准</b>
-                      {r.result.plan.acceptance.map((s, i) => (
-                        <p key={i}>{s}</p>
-                      ))}
-                    </div>
-                  )}
-                  {actor === 'Leader' &&
-                    r.result.plan?.work?.defaults.map((text, i) => (
-                      <p key={i} className="entry">
-                        默认设置 · {text}
-                      </p>
+            <details className="role task-log">
+              <summary>
+                查看执行详情
+                <ChevronDown />
+              </summary>
+              {['Router', 'Leader', 'ER', 'QA'].map((actor) => {
+                const items = entries.filter((e) => e.actor === actor)
+                if (!items.length) return null
+                const Icon = actor === 'ER' ? SquareTerminal : actor === 'QA' ? FlaskConical : Layers3
+                return (
+                  <details className="role" key={actor} open={r.id === p.active || r === p.runs.at(-1)}>
+                    <summary>
+                      <i className={'actor ' + actor}>
+                        <Icon />
+                      </i>
+                      {actor === 'ER' ? 'Engineer' : actor}
+                      <span>
+                        {actor === 'Leader'
+                          ? '规划'
+                          : actor === 'QA'
+                            ? '质量验收'
+                            : actor === 'Router'
+                              ? '需求识别'
+                              : '工程开发'}
+                      </span>
+                      <ChevronDown />
+                    </summary>
+                    {items.map((e) => (
+                      <div className="entry" key={e.seq}>
+                        {e.message}
+                      </div>
                     ))}
-                  {actor === 'ER' &&
-                    r.result.plan?.work?.stages.map((s) => {
-                      const proof = r.result.stages?.find((item) => item.id === s.id)
-                      return (
-                        <details key={s.id} className="entry">
-                          <summary>
-                            {proof
-                              ? '已检查'
-                              : s.id === (r.result.stages?.length ?? 0) + 1 && p.active === r.id
-                                ? '进行中'
-                                : '未完成'}{' '}
-                            · {s.title}
-                          </summary>
-                          <p>{s.goal}</p>
-                          <p>
-                            {s.depends_on.length ? '前置阶段 ' + s.depends_on.join('、') + ' · ' : ''}
-                            验收标准 {s.rules.join('、')}
-                          </p>
-                          {proof && (
-                            <>
-                              <p>
-                                检查点 {proof.manifest.slice(0, 10)} · {proof.seconds} 秒
-                              </p>
-                              <div className="paths">
-                                {proof.files.map((f) => (
-                                  <span key={f}>{f}</span>
-                                ))}
-                              </div>
-                              {proof.interfaceChanges.length > 0 && (
-                                <p>接口变化 {proof.interfaceChanges.join('、')}</p>
-                              )}
-                            </>
-                          )}
-                        </details>
-                      )
-                    })}
-                  {actor === 'ER' && r.result.files && (
-                    <details className="entry">
-                      <summary>变更文件 · {r.result.files.length}</summary>
-                      <div className="paths">
-                        {r.result.files.map((f) => (
-                          <span key={f}>{f}</span>
+                    {actor === 'Leader' && r.result.plan && (
+                      <div className="entry">
+                        <b>验收标准</b>
+                        {r.result.plan.acceptance.map((s, i) => (
+                          <p key={i}>{s}</p>
                         ))}
                       </div>
-                    </details>
-                  )}
-                </details>
-              )
-            })}
-            <div className={'marker ' + r.status}>
-              {!finalStates.includes(r.status) ? (
-                <LoaderCircle className="spin" />
-              ) : r.status === 'delivered' ? (
-                <Check />
-              ) : (
-                <Clock3 />
+                    )}
+                    {actor === 'Leader' &&
+                      r.result.plan?.work?.defaults.map((text, i) => (
+                        <p key={i} className="entry">
+                          默认设置 · {text}
+                        </p>
+                      ))}
+                    {actor === 'ER' &&
+                      r.result.plan?.work?.stages.map((s) => {
+                        const proof = r.result.stages?.find((item) => item.id === s.id)
+                        return (
+                          <details key={s.id} className="entry">
+                            <summary>
+                              {proof
+                                ? '已检查'
+                                : s.id === (r.result.stages?.length ?? 0) + 1 && p.active === r.id
+                                  ? '进行中'
+                                  : '未完成'}{' '}
+                              · {s.title}
+                            </summary>
+                            <p>{s.goal}</p>
+                            <p>
+                              {s.depends_on.length ? '前置阶段 ' + s.depends_on.join('、') + ' · ' : ''}
+                              验收标准 {s.rules.join('、')}
+                            </p>
+                            {proof && (
+                              <>
+                                <p>
+                                  检查点 {proof.manifest.slice(0, 10)} · {proof.seconds} 秒
+                                </p>
+                                <div className="paths">
+                                  {proof.files.map((f) => (
+                                    <span key={f}>{f}</span>
+                                  ))}
+                                </div>
+                                {proof.interfaceChanges.length > 0 && (
+                                  <p>接口变化 {proof.interfaceChanges.join('、')}</p>
+                                )}
+                              </>
+                            )}
+                          </details>
+                        )
+                      })}
+                    {actor === 'ER' && r.result.files && (
+                      <details className="entry">
+                        <summary>变更文件 · {r.result.files.length}</summary>
+                        <div className="paths">
+                          {r.result.files.map((f) => (
+                            <span key={f}>{f}</span>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </details>
+                )
+              })}
+              {['failed', 'blocked'].includes(r.status) && (
+                <div className="issue">{r.result.error || r.events.at(-1)?.message}</div>
               )}
-              {statusText[r.status]}
-              {r.result.version ? ' · V' + r.result.version : ''}
-              {r.repairs ? ' · 返修 ' + r.repairs + '/2' : ''}
-              {r.status === 'waiting' && (
-                <button className="text" onClick={() => void useApp.getState().stop(r.id)}>
-                  移出队列
-                </button>
-              )}
-            </div>
-            <RunActions job={r} project={p} />
-            {['failed', 'blocked'].includes(r.status) && (
-              <div className="issue">{r.result.error || r.events.at(-1)?.message}</div>
+            </details>
+            {r.status === 'waiting' && (
+              <button className="text" onClick={() => void useApp.getState().stop(r.id)}>
+                移出队列
+              </button>
             )}
+            <RunActions job={r} project={p} />
           </div>
         )
       })}
@@ -323,6 +326,17 @@ function observation(value: string) {
   }
 }
 
+const instructions: Record<string, string> = {
+  wait: '等待显示',
+  watchRemoval: '先显示、操作后消失',
+  watchUnchanged: '确认操作前后内容不变',
+  placeholder: '核对输入提示',
+  heading: '核对区块标题',
+  gone: '确认已消失',
+  select: '选择',
+  fill: '输入',
+}
+
 function Reports({ job }: { job: Job }) {
   const count = useApp((s) => s.project?.usage)
   const restored = useApp((s) => s.project?.runs.find((r) => r.id === job.result.sourceEvidence))
@@ -335,39 +349,77 @@ function Reports({ job }: { job: Job }) {
   return (
     <div className="reports">
       <h2>验收报告</h2>
-      {job.result.implementation && (
+      {latest && (
         <p>
-          工程来源 ·{' '}
-          {
-            {
-              custom: '从基础工程编写',
-              console: '商品与订单模块',
-              collection: '通用清单模块',
-              existing: '已有项目',
-            }[job.result.implementation.strategy]
-          }
+          {latest.filter((item) => item.passed).length} / {latest.length} 项检查通过
         </p>
       )}
-      {restored && <p>已恢复 V{job.result.restoredFrom} 的代码和规则，以下是原版本的验收证据。</p>}
-      <p>
-        {statusText[job.status]} · QA 返修 {job.repairs} / 2 · 耗时 {duration} 秒
-      </p>
-      {usage && (
-        <p>
-          模型调用 {usage.calls} 次 · 输入 {usage.input_tokens.toLocaleString()} tokens · 输出{' '}
-          {usage.output_tokens.toLocaleString()} tokens
-        </p>
-      )}
-      {usage?.roles && (
+      {['blocked', 'failed'].includes(job.status) && <p>{problem(job)}</p>}
+      {!!proof.qaCorrections?.length && (
         <details>
-          <summary>角色用量 · 工具调用 {usage.tools || 0} 次</summary>
-          {Object.entries(usage.roles).map(([name, x]) => (
-            <p key={name}>
-              {name} · {x.model} · {x.calls} 次 · {x.seconds} 秒 · {x.input_tokens + x.output_tokens} tokens
+          <summary>检查方式调整 · {proof.qaCorrections.length} 项</summary>
+          {proof.qaCorrections.map((change, i) => (
+            <p key={i}>
+              {change.title} · {change.reasons.join('、')}
             </p>
           ))}
         </details>
       )}
+      {!!proof.qaRechecks?.length && (
+        <details>
+          <summary>补充核对 · {proof.qaRechecks.length} 次</summary>
+          {proof.qaRechecks.map((entry, i) => (
+            <p key={i}>
+              第 {i + 1} 次 · 调整 {entry.after.length - entry.before.length} 项记录读取方式，保留原有预期
+            </p>
+          ))}
+        </details>
+      )}
+      {!!proof.qaFeedback?.length && (
+        <details>
+          <summary>重新核对检查步骤 · {proof.qaFeedback.length} 次</summary>
+          {proof.qaFeedback.map((reason, i) => (
+            <p key={i}>{reason}</p>
+          ))}
+        </details>
+      )}
+      <details className="report-log">
+        <summary>查看运行与用量详情</summary>
+        {job.result.implementation && (
+          <p>
+            工程来源 ·{' '}
+            {
+              {
+                custom: '从基础工程编写',
+                console: '商品与订单模块',
+                collection: '通用清单模块',
+                existing: '已有项目',
+              }[job.result.implementation.strategy]
+            }
+          </p>
+        )}
+        {restored && <p>已恢复 V{job.result.restoredFrom} 的代码和规则，以下是原版本的验收证据。</p>}
+        <p>
+          {statusText[job.status]} · QA 返修 {job.repairs} / 2 · 耗时 {duration} 秒
+        </p>
+        {usage && (
+          <p>
+            模型调用 {usage.calls} 次 · 输入 {usage.input_tokens.toLocaleString()} tokens · 输出{' '}
+            {usage.output_tokens.toLocaleString()} tokens
+          </p>
+        )}
+        {usage?.roles && (
+          <details>
+            <summary>角色用量 · 工具调用 {usage.tools || 0} 次</summary>
+            {Object.entries(usage.roles).map(([name, x]) => (
+              <p key={name}>
+                {name} · {x.model} · {x.calls} 次 · {x.seconds} 秒 · {x.input_tokens + x.output_tokens}{' '}
+                tokens
+              </p>
+            ))}
+          </details>
+        )}
+      </details>
       {!!plan?.requirements?.length && (
         <details open={!!proof.missingEvidence?.length}>
           <summary>逐条核对需求 · {plan.requirements.length} 项标准</summary>
@@ -380,7 +432,7 @@ function Reports({ job }: { job: Job }) {
                 </b>
                 <p>{plan.acceptance[i]}</p>
                 {proof.missingEvidence?.includes(i + 1) ? (
-                  <p>缺少符合要求的断言</p>
+                  <p>还没有合适的方法确认这项要求</p>
                 ) : !latest || !ids.length ? (
                   <p>待实测</p>
                 ) : (
@@ -397,12 +449,6 @@ function Reports({ job }: { job: Job }) {
             )
           })}
         </details>
-      )}
-      {job.result.retryEvidence && (
-        <p>
-          复验原提交 {job.result.retryEvidence.commit.slice(0, 10)} · 冻结测试集{' '}
-          {job.result.retryEvidence.suiteId.slice(0, 10)}
-        </p>
       )}
       {!!job.result.toolHistory?.length && (
         <details>
@@ -421,60 +467,73 @@ function Reports({ job }: { job: Job }) {
           ))}
         </details>
       )}
-      {job.result.rulesRevision && (
-        <p>
-          项目规则 {job.result.rulesRevision.slice(0, 10)} · 个人偏好{' '}
-          {job.result.preferenceRevision?.slice(0, 10)}
-        </p>
-      )}
-      {job.result.database?.preservedRows != null && !!job.result.database.verifiedTables?.length && (
-        <p>迁移核验 · 保留 {job.result.database.preservedRows} 条原记录</p>
-      )}
-      {job.result.buildSeconds != null && (
-        <p>
-          工程检查 {job.result.buildSeconds} 秒 · 数据库就绪 {job.result.database?.elapsed ?? '—'} 秒
-        </p>
-      )}
-      {count && (
-        <p>
-          当前应用累计请求 {count.calls} 次 · 成功写入 {count.writes} 次
-        </p>
-      )}
-      {job.result.engineeringChecks && (
-        <p>工程检查 · {Object.keys(job.result.engineeringChecks).join(' · ')}</p>
-      )}
-      {job.result.ticketUsage && (
-        <p>
-          本任务累计 {job.result.ticketUsage.calls} 次模型调用 ·{' '}
-          {job.result.ticketUsage.input_tokens + job.result.ticketUsage.output_tokens} token
-        </p>
-      )}
-      {job.result.database?.tables.length ? <p>业务表 · {job.result.database.tables.join('、')}</p> : null}
-      {!!job.assignments?.length && (
-        <details>
-          <summary>
-            任务单 {job.ticket.slice(0, 8)} · {job.assignments.length} 次派工
-          </summary>
-          {job.assignments.map((task) => (
-            <p key={task.key}>
-              {task.actor} · {task.key} · {task.status === 'done' ? '已完成' : '已派发'} ·{' '}
-              {task.execution.slice(0, 8)}
-            </p>
-          ))}
-        </details>
-      )}
-      {job.result.reproduction?.map((item) => (
-        <p key={item.title}>
-          复现 · {item.title} · {item.actual}
-        </p>
-      ))}
-      {job.result.inconclusive
-        ?.filter((item) => !item.passed)
-        .map((item) => (
+      <details className="report-log">
+        <summary>查看版本与任务记录</summary>
+        {job.result.retryEvidence && (
+          <p>
+            复验原提交 {job.result.retryEvidence.commit.slice(0, 10)} · 冻结测试集{' '}
+            {job.result.retryEvidence.suiteId.slice(0, 10)}
+          </p>
+        )}
+        {job.result.rulesRevision && (
+          <p>
+            项目规则 {job.result.rulesRevision.slice(0, 10)} · 个人偏好{' '}
+            {job.result.preferenceRevision?.slice(0, 10)}
+          </p>
+        )}
+        {job.result.database?.preservedRows != null && !!job.result.database.verifiedTables?.length && (
+          <p>迁移核验 · 保留 {job.result.database.preservedRows} 条原记录</p>
+        )}
+        {job.result.buildSeconds != null && (
+          <p>
+            工程检查 {job.result.buildSeconds} 秒 · 数据库就绪 {job.result.database?.elapsed ?? '—'} 秒
+          </p>
+        )}
+        {count && (
+          <p>
+            当前应用累计请求 {count.calls} 次 · 成功写入 {count.writes} 次
+          </p>
+        )}
+        {job.result.engineeringChecks && (
+          <p>工程检查 · {Object.keys(job.result.engineeringChecks).join(' · ')}</p>
+        )}
+        {job.result.ticketUsage && (
+          <p>
+            本任务累计 {job.result.ticketUsage.calls} 次模型调用 ·{' '}
+            {job.result.ticketUsage.input_tokens + job.result.ticketUsage.output_tokens} token
+          </p>
+        )}
+        {job.result.database?.tables.length ? (
+          <p>业务表 · {job.result.database.tables.join('、')}</p>
+        ) : null}
+        {!!job.assignments?.length && (
+          <details>
+            <summary>
+              任务单 {job.ticket.slice(0, 8)} · {job.assignments.length} 次派工
+            </summary>
+            {job.assignments.map((task) => (
+              <p key={task.key}>
+                {task.actor} · {task.key} · {task.status === 'done' ? '已完成' : '已派发'} ·{' '}
+                {task.execution.slice(0, 8)}
+              </p>
+            ))}
+          </details>
+        )}
+        {job.result.reproduction?.map((item) => (
           <p key={item.title}>
-            补证 · {item.title} · {item.actual}
+            复现 · {item.title} · {item.actual}
           </p>
         ))}
+      </details>
+      {job.status === 'blocked' &&
+        job.result.inconclusive
+          ?.filter((item) => !item.passed)
+          .map((item) => (
+            <details key={item.title}>
+              <summary>还需确认 · {item.title}</summary>
+              <p>{item.actual}</p>
+            </details>
+          ))}
       {job.mode === 'restore' && job.status === 'delivered' && !restored && (
         <p>已恢复经过验收的版本，原始报告保留在对应的交付轮次中。</p>
       )}
@@ -482,7 +541,7 @@ function Reports({ job }: { job: Job }) {
         <div className="empty">
           <ListChecks />
           <b>还没有验收结果</b>
-          <p>工程自检通过后，QA 将在独立环境运行用例。</p>
+          <p>页面可以试用后，会按你的需求逐项检查。</p>
         </div>
       )}
       {items
@@ -491,7 +550,7 @@ function Reports({ job }: { job: Job }) {
         .map((group) => (
           <section key={group.attempt}>
             <h3>
-              {group.attempt ? '第 ' + group.attempt + ' 次回归' : '首次验收'}
+              {group.attempt ? '第 ' + group.attempt + ' 次修复后复查' : '首次验收'}
               <span>
                 {group.checks.filter((c) => c.passed).length} / {group.checks.length} 通过
               </span>
@@ -504,31 +563,45 @@ function Reports({ job }: { job: Job }) {
                 src={'/api/runs/' + (restored?.id ?? job.id) + '/evidence/' + group.picture}
               />
             )}
-            {group.commit && (
-              <p>
-                Git {group.commit.slice(0, 10)} · 独立验收 {group.duration} 秒
-              </p>
-            )}
-            {group.executionId && (
-              <p>
-                执行 {group.executionId.slice(0, 10)} · 测试版本 {group.testRevision?.slice(0, 10)} ·{' '}
-                {group.environment?.runtime}
-              </p>
+            {(group.commit || group.executionId) && (
+              <details>
+                <summary>查看本次检查记录</summary>
+                {group.commit && (
+                  <p>
+                    Git {group.commit.slice(0, 10)} · 独立验收 {group.duration} 秒
+                  </p>
+                )}
+                {group.executionId && (
+                  <p>
+                    执行 {group.executionId.slice(0, 10)} · 测试版本 {group.testRevision?.slice(0, 10)} ·{' '}
+                    {group.environment?.runtime}
+                  </p>
+                )}
+              </details>
             )}
             {group.checks.map((c, i) => {
               const test = proof.suite?.[i]
               const backend = test?.kind === 'scenario'
               return (
-                <details key={i} open={!c.passed}>
+                <details key={i}>
                   <summary>
                     {c.passed ? <Check className="pass" /> : <X className="bad" />}
-                    {c.title}
+                    {c.title === 'FastAPI 与项目数据库' ? '应用与数据服务能正常连接' : c.title}
                     <small>
-                      {test?.width ? test.width + ' px' : test?.kind === 'script' ? 'Python' : 'API / DB'}
+                      {test?.width
+                        ? test.width < 600
+                          ? '手机'
+                          : test.width < 1024
+                            ? '平板'
+                            : '电脑'
+                        : test?.kind === 'script'
+                          ? '业务流程'
+                          : '数据服务'}
                     </small>
                     <ChevronDown />
                   </summary>
                   <div className="evidence">
+                    {test?.width && <p>屏幕宽度 {test.width} 像素</p>}
                     {!!test?.rules?.length && <p>关联验收标准 {test.rules.join('、')}</p>}
                     {backend ? (
                       <>
@@ -555,18 +628,7 @@ function Reports({ job }: { job: Job }) {
                               ? '刷新'
                               : s.action === 'click'
                                 ? '点击 ' + s.target
-                                : (s.action === 'wait'
-                                    ? '等待显示 '
-                                    : s.action === 'watchRemoval'
-                                      ? '先显示、操作后消失 '
-                                      : s.action === 'gone'
-                                        ? '确认已消失 '
-                                        : s.action === 'select'
-                                          ? '选择 '
-                                          : '输入 ') +
-                                  s.value +
-                                  ' → ' +
-                                  s.target,
+                                : (instructions[s.action] || s.action) + ' ' + s.value + ' → ' + s.target,
                           )
                           .join(' → ') || '打开页面'}
                       </p>
@@ -658,7 +720,7 @@ const tabs = [
 export function Workspace({ p, info }: { p: Detail; info: () => void }) {
   const { warn, navigate, projects, submit } = useApp()
   const turns = conversationTurns(p.runs)
-  const [chosenTab, setTab] = useState<number | null>(null)
+  const [tab, setTab] = useState(0)
   const [panel, open] = useState('')
   const [width, resize] = useState(35)
   const [snap, show] = useState<Snapshot>()
@@ -690,7 +752,6 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
     (sourceOnly ? -1 : followDraft && p.active && runnable ? 0 : p.version)
   const draftRun = number <= 0 && readable && (sourceOnly || runnable) ? job.id : null
   const revision = sourceOnly ? job.sourceRevision : draftRun ? runnable : null
-  const tab = chosenTab ?? (sourceOnly ? 1 : 0)
   useEffect(() => {
     if (!number && !draftRun) {
       show(undefined)
@@ -749,7 +810,7 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
         <span className="grow" />
         <button className="plain" onClick={() => open('history')} title="版本历史">
           <History />
-          {number ? 'V' + number : '历史'}
+          {number > 0 ? 'V' + number : '历史'}
         </button>
         <button
           className="icon"
@@ -843,7 +904,11 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
                 : hold
                   ? '保留 V' + pinned
                   : sourceOnly
-                    ? '开发草稿'
+                    ? tab === 1
+                      ? '开发草稿'
+                      : working
+                        ? '正在制作'
+                        : '尚未交付'
                     : draftRun
                       ? '未验收'
                       : p.version
@@ -891,17 +956,17 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
                 </div>
                 <b>
                   {working
-                    ? statusText[p.runs.find((r) => r.id === p.active)!.status]
-                    : number
+                    ? currentStep(p.runs.find((r) => r.id === p.active)!)
+                    : number > 0
                       ? '正在载入版本'
                       : statusText[last.status]}
                 </b>
                 <p>
                   {working
-                    ? '可以离开页面，稍后回来查看进度。'
-                    : last.result.error ||
-                      last.result.plan?.goal ||
-                      '提交开发需求后，可在这里查看运行结果。'}
+                    ? progressNote(p.runs.find((r) => r.id === p.active) ?? last)
+                    : ['failed', 'blocked'].includes(last.status)
+                      ? problem(last)
+                      : last.result.plan?.goal || '提交开发需求后，可在这里查看运行结果。'}
                 </p>
               </div>
             )

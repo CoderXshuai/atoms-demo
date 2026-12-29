@@ -530,6 +530,7 @@ def run(data):
             )
             if not evidence or not evidence[0]["passed"]:
                 raise ValueError("React mount failed: " + str(evidence)[:490])
+            surface["dom"] = evidence[0].get("dom", [])
         finally:
             service.terminate()
             service.wait(5)

@@ -1,0 +1,192 @@
+"""Checks for the platform's QA compiler and its restricted retry."""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from app import acceptance
+from app import observations as qa
+from app.runtime import ExecutionError
+from app.workspace import signature
+
+
+def step(action, value, target="data"):
+    return dict(action=action, target=target, value=value)
+
+
+def check(steps, expected="saved"):
+    return dict(
+        title="verify", steps=steps, target="data", expected=expected, rules=[1], contains=True
+    )
+
+
+def test_prepare_retains_input_and_never_changes_a_declared_default():
+    suite = [check([step("wait", "17"), step("fill", "17"), step("click", "", "submit")])]
+    before = deepcopy(suite)
+    node = dict(test="data", empty=True, type="text")
+    revised, changes = qa.prepare(suite, [node], "选择数量")
+    assert suite == before and changes[0]["before"] == before[0]["steps"]
+    assert [s["action"] for s in revised[0]["steps"]] == ["fill", "wait", "click"]
+    assert revised[0]["steps"][1]["value"] == "17"
+    for dom, goal in [
+        ([node], "要求默认值17"),
+        ([node, node], ""),
+        ([dict(node, empty=False)], ""),
+    ]:
+        assert qa.prepare(suite, dom, goal) == (suite, [])
+
+
+def test_reject_contradictory_or_malformed_readers():
+    with pytest.raises(ValueError, match="同时"):
+        acceptance.bind_browser_checks(
+            [check([step("watchRemoval", "saved"), step("click", "", "add")])], {}
+        )
+    for expr in ("ROWS:[]", 'ROWS:[["A"]]', 'ROWS:[["A",""]]', "MIN_ROWS:0", "MIN_ROWS:100"):
+        with pytest.raises(ValueError):
+            acceptance.bind_browser_checks([check([], expr)], {})
+    check1 = check([step("watchUnchanged", "saved"), step("click", "", "add")])
+    assert acceptance.bind_browser_checks([check1], {}) == [check1]
+
+
+def test_writing_nothing_is_not_removing_existing_data():
+    draft = [
+        check(
+            [
+                step("watchRemoval", "saved"),
+                step("click", "", "add"),
+                step("wait", "invalid", "error"),
+            ]
+        )
+    ]
+    rule = "输入非法时不得写入记录。"
+    plan = {"acceptance": [rule]}
+    fixed, audit = qa.guard_rejections(draft, plan, rule)
+    assert audit[0]["before"] == draft[0]["steps"]
+    assert fixed[0]["steps"][0]["action"] == "watchUnchanged"
+    assert fixed[0]["expected"] == draft[0]["expected"]
+    for text in ("删除后不得写入记录", "显示提示"):
+        assert qa.guard_rejections(draft, plan, text) == (draft, [])
+    assert qa.guard_rejections(draft, {"acceptance": ["自动隐藏"]}, rule) == (draft, [])
+
+
+def test_only_agreed_examples_can_be_required_in_a_static_list():
+    plan = {"acceptance": ["至少三条"], "requirements": [{"proof": "visible"}]}
+    catalog = [{"test": "data", "row": "li"}]
+    acceptance.check_display_examples([check([], "MIN_ROWS:3")], plan, "列出书籍", catalog)
+    acceptance.check_display_examples([check([], "三国演义")], plan, "包含三国演义", catalog)
+    with pytest.raises(ValueError, match="示例文案"):
+        acceptance.check_display_examples([check([], "三国演义")], plan, "列出书籍", catalog)
+
+
+def test_response_id_must_match_value_and_type_and_cannot_prove_calculation():
+    from checks.probe import scenario
+
+    acceptance.validate_id_ref("$1.id", 2)
+    for ref in ("$0.id", "$1.tokenId", "$1.total", "$1.id.extra", "$2.id"):
+        with pytest.raises(ValueError):
+            acceptance.validate_id_ref(ref, 2)
+    requests = [
+        dict(method="POST", path="x", body={}, parallel=False, field=""),
+        dict(method="GET", path="x/$1.id", body=None, parallel=False, field="id"),
+    ]
+    expected = [{"status": [201]}, {"status": [200], "field": "id", "value": "$1.id"}]
+    case = dict(requests=requests, expected=json.dumps(expected), queries=[], kind="scenario")
+    assert not acceptance.supports(case, "calculation")
+    for result in [17, "17", 18, "$1.id"]:
+
+        def api(path, method, body, result=result):
+            if method == "POST":
+                return dict(code=201, data={"id": 17})
+            assert path == "x/17"
+            return dict(code=200, data={"id": result})
+
+        assert (json.loads(scenario(case, api)) == expected) == (result == 17)
+
+
+def test_single_row_repair_preserves_every_character_and_rejects_cross_matches():
+    suite = [check([], "B12.00 元")]
+    evidence = dict(target="data", value=suite[0]["expected"], records=[["B", "12:03", "12.00 元"]])
+    readings = qa.repair_readers(suite, [dict(passed=False, diagnostic=evidence)])
+    assert readings[0]["rows"] == [["B", "12.00元"]]
+    assert "readers" not in suite[0]
+    assert qa.test_revision(suite, {}, []) == signature([suite, {}])
+    assert qa.test_revision(suite, {}, readings) != signature([suite, {}])
+    assert qa.executable(suite, readings)[0]["expected"] == suite[0]["expected"]
+    with pytest.raises(ExecutionError):
+        qa.executable(suite, [dict(readings[0], rows=[["B", "15.00元"]])])
+    assert qa.infer_fields("B12.00 元", [["B", "8.00 元"], ["C", "12.00 元"]]) is None
+    assert qa.infer_fields("B12.00 元", [["B", "112.00 元"]]) is None
+    assert qa.infer_fields("B12.00 元", [["B", "1", "2.00 元"]]) is None
+    assert qa.infer_fields("ABC", [["A", "BC"], ["AB", "C"]]) is None
+    assert qa.infer_fields("A1元B2元", [["A", "1元"], ["B", "2元"]]) == [["A", "1元"], ["B", "2元"]]
+
+
+def test_real_browser_uses_dom_and_requires_same_row_and_unchanged_records(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<div id="root" style="background:#fff2da;color:#502710"><p style="font-size:16px">Readable</p>
+    <div data-test="empty">No entries</div><input data-test="q" placeholder="quantity">
+    <div data-test="list"><div><h3>Items</h3><small>Latest</small></div>
+    <div data-test="data-row"><span>One</span><b>11</b></div>
+    <div data-test="data-row"><span>Two</span><b>22</b></div></div>
+    <section><h2>Data</h2><div data-test="data"><article><b>B</b><time>12:03</time><strong>12.00</strong></article>
+    <article><b>C</b><time>12:05</time><strong>7.00</strong></article></div></section>
+    <button data-test="idle">idle</button><button data-test="change" onclick="document.querySelector('strong').innerText='4.00'">change</button></div>"""
+    cases = [
+        check([step("placeholder", "quantity", "q"), step("heading", "Data")], "MIN_ROWS:2"),
+        check([step("wait", 'ROWS:[["C","7.00"]]')], 'ROWS:[["B","12.00"],["C","7.00"]]'),
+        check([], 'ROWS:[["B","7.00"]]'),
+        check([step("watchUnchanged", "B"), step("click", "", "idle")], "NONEMPTY"),
+        check([step("watchUnchanged", "B"), step("click", "", "change")], "NONEMPTY"),
+        check([], "B12.00"),
+    ]
+    plan = {
+        "acceptance": ["手机暖色正文清晰，字号至少16px，对比度至少4.5:1"],
+        "requirements": [{"proof": "visible"}],
+    }
+    (visual,) = acceptance.appearance_checks(plan)
+    assert visual["width"] == 390
+    cases += [
+        dict(check([], "MIN_ROWS:1"), target="empty"),
+        visual,
+        dict(visual, appearance={"contrast": 21}),
+        dict(visual, appearance={"readable": 18}),
+        dict(
+            check(
+                [step("wait", 'ROWS:[["One","11"]]', "list")], 'TABLE:[["One","11"],["Two","22"]]'
+            ),
+            target="list",
+        ),
+        dict(check([], 'TABLE:[["One","11"]]'), target="list"),
+        dict(check([], 'ROWS:[["One","22"]]'), target="list"),
+    ]
+    cases = [dict(c, title=str(i)) for i, c in enumerate(cases)]
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert [r["passed"] for r in rows] == [
+        True,
+        True,
+        False,
+        True,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        True,
+        False,
+        False,
+    ], rows
+    fixes = qa.repair_readers(cases, rows)
+    assert len(fixes) == 1
+    compiled = qa.executable(cases, fixes)
+    passed = execute(cfg, assemble([]), "qa", html=html, cases=compiled[5:6])["checks"]
+    assert passed[0]["passed"] and passed[0]["expected"] == "B12.00"

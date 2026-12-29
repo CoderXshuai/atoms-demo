@@ -5,7 +5,7 @@ from time import time
 
 from sqlalchemy import or_, select, update
 
-from . import meter, storage
+from . import meter, observations, storage
 from .db import Assignment, Candidate, Progress, Project, Run, Version, uid
 from .workspace import signature
 
@@ -297,7 +297,9 @@ class Journal:
                             or report.get("commit") != publication["commit"]
                             or not report.get("environment")
                             or report.get("testRevision")
-                            != signature([suite, r.result.get("bindings", {})])
+                            != observations.test_revision(
+                                suite, r.result.get("bindings", {}), r.result.get("qaReaders", [])
+                            )
                             or any(
                                 c.get("actual") is None
                                 or c.get("actual") != c.get("expected")

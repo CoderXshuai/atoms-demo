@@ -61,12 +61,20 @@ def clauses(text):
 
 
 def link_requirements(plan, parts):
+    from .observations import no_write_rule
+
     rules = plan["acceptance"]
     links = plan["requirements"]
     if len(links) != len(rules):
         raise ValueError("每条验收标准必须按顺序提供一项原文关联。")
     linked = {i: [] for i in range(1, len(parts) + 1)}
     for rule, link in zip(rules, links, strict=True):
+        if (
+            link.get("proof") == "disappearance"
+            and no_write_rule(rule)
+            and no_write_rule("，".join(parts))
+        ):
+            link["proof"] = "rejection"
         for i in set(link["sources"]):
             if i not in linked:
                 raise ValueError(f"原文编号 {i} 不存在。")
@@ -102,7 +110,7 @@ class Code(BaseModel):
 
 
 class Action(BaseModel):
-    action: Literal["click", "fill", "reload", "select", "wait", "watchRemoval"]
+    action: Literal["click", "fill", "reload", "select", "wait", "watchRemoval", "watchUnchanged"]
     target: str = Field(pattern="^[A-Za-z0-9_-]{1,72}$")
     value: str = Field(max_length=150)
 
@@ -153,7 +161,13 @@ def browser_contract(request):
             "persistence 要在本例写入并确认完成后 reload 再读，api 和 concurrency 留给接口检查。"
             "fill 会等待控件就绪。不得在 fill 前 wait 它准备输入的示例值。输入框读取当前值，不读取占位提示。"
             "不同页面状态分别建立用例。列表与标题可能分离，不能假设标题在列表内。"
-            "不要把多个字段、多个记录拼成一段连续文案，时间戳或换行可能在其中。用多个 wait 分别验证各字段和金额，最后再核对一个明确的可见预期。"
+            "拒绝操作不应新增或修改记录时，先创建并确认有效记录，再对列表使用 watchUnchanged 观察已有值，然后提交无效输入并检查错误提示。不要要求旧记录消失。"
+            '列表同一条记录的多个字段用 ROWS:[["编号","金额"]] 作为 wait 的 value 或最终 expected。每行填完整的可见字段值，至少两项，行按展示次序。'
+            "可忽略未指定的时间等额外列。不可把多个字段或多行拼成连续字符串。精确行数与列顺序用 TABLE。"
+            "展示页的可替换示例不是用户指定文案。仅按原话和明确控件约定验收，不得要求特定的虚构名称、价格、日期、地址和宣传语。"
+            "验证列表至少 N 条可见非空记录时对列表容器使用 MIN_ROWS:3（按要求修改数字），验证内容非空使用 NONEMPTY。两种语法均可用于 wait 和 expected。"
+            "页面配色、文字对比度和移动端正文字号交给平台读取实际渲染样式，禁止要求页面写出对应的风格词、样式值或验证说明。"
+            "若有真实页面结构，仅用于定位。保持独立推导的业务预期。不要臆测用户未指定的初始输入值或错误措辞。"
             "expected 只能是实际渲染的连续文本，不要写自然语言描述。需要断言整张表格时 target 选唯一表格或容器，expected 写 TABLE: 后跟严格 JSON 字符串二维数组，按顺序列出 tbody 每行每个可见单元格，禁止假设未约定的列。"
             "正常场景 fault 必须为 null。仅在补测阶段拿到接口时可在 fault 中指定一个真实接口模拟单次 HTTP 503，"
             "method 填大写方法，path 填相对路径（去掉 /api/），occurrence 从1计数。该请求不会写入数据库。"
@@ -299,12 +313,15 @@ class Agents:
                 "逐项核对原文编号：每个数值都要在关联该编号的 acceptance 正文中原样出现，仅出现在目标、控件、默认值或推导出的结果中无效。"
                 "验收标准写出操作与能区分对错的结果，逐字保留数值、单位、上下界、否定条件和指定文案。禁止以参考模块替代要求。"
                 "proof 选关键证据：静态显示 visible、操作 action、数值计算 calculation、持久化 persistence、拒绝 rejection、并发互斥 concurrency、接口字段 api、清除旧结果 disappearance。"
+                "拒绝后不新增记录属于 rejection。只有原本可见的内容需要消失时才是 disappearance。"
                 "多个不同结果分开写。用户的明确要求优先于历史和默认值。澄清时 requirements 可为空。"
                 "按用户指定尺寸验收，无明确尺寸时手机用 390px、桌面用 1280px。"
                 "controls 统一规定 data-test 英文名、输入值和可见文案，列表容器标记必须包含各行。验收必须可执行。"
                 "work.stages 按依赖排序，序号从1开始，第一项 depends_on 为空，后续至少引用一个较早阶段。"
                 "每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
                 "简单需求和完全匹配现有参考的项目仅1段。多实体、关联约束、权限或复杂流程按业务依赖分2至4段。"
+                "纯展示、无业务交互的单页一次完成内容和响应式样式。对用户未指定的样例内容只约定结构、数量和完整性，不把虚构文案写成硬性要求。"
+                "目标和阶段标题面向普通用户，使用简短日常用语。控件、技术细节写在 controls 或 focus，不重复描述。"
                 "明确要求分阶段时必须分段。每段有实际代码改动，能够单独通过构建；最后一段交付完整页面联调。"
                 "scope 描述改动范围，needs_script 在有计算、状态流转、跨实体、权限或多步不变量时为真。"
                 "新增功能 replaced_expectations 必须为空，只有用户明确要求修改原业务预期时才填写相应旧用例序号。",

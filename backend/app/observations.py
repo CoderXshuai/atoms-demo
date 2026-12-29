@@ -1,11 +1,194 @@
 """QA may correct locators and evaluate a restricted screenshot. Expectations stay frozen."""
 
 import re
+from itertools import combinations
 
 from pydantic import BaseModel, Field
 
 from . import meter
 from .runtime import ExecutionError
+from .workspace import signature
+
+
+def no_write_rule(text):
+    return bool(
+        re.search(
+            r"(?:不得|不能|不应|不会|不允许|禁止|不)(?:再|被)?(?:新增|写入|产生|保存|增加)(?:任何)?(?:一条|新的?|最近)?(?:\w{0,8})?(?:记录|数据)",
+            text,
+        )
+    ) and not re.search(r"删除|移除|消失|清除|清空|隐藏|撤销|不再显示", text)
+
+
+def guard_rejections(cases, plan, goal):
+    """Only during design. Resolve an impossible draft against explicit no-write criteria."""
+    if not no_write_rule(goal):
+        return cases, []
+    compiled, changes = [], []
+    for case in cases:
+        steps = list(case.get("steps", []))
+        protected = any(
+            0 < n <= len(plan["acceptance"]) and no_write_rule(plan["acceptance"][n - 1])
+            for n in case.get("rules", [])
+        )
+        for i, step in enumerate(steps):
+            if (
+                protected
+                and step["action"] == "watchRemoval"
+                and (step["target"], step["value"]) == (case.get("target"), case.get("expected"))
+                and any(s["action"] == "click" for s in steps[i + 1 :])
+                and any(
+                    s["action"] == "wait" and s["target"] != step["target"] for s in steps[i + 1 :]
+                )
+            ):
+                steps[i] = {**step, "action": "watchUnchanged"}
+        if steps != case.get("steps", []):
+            changes.append(
+                dict(
+                    title=case["title"],
+                    reasons=["拒绝写入后核对原记录完全不变"],
+                    before=case["steps"],
+                    after=steps,
+                )
+            )
+            case = {**case, "steps": steps}
+        compiled.append(case)
+    return compiled, changes
+
+
+def prepare(cases, controls, goal):
+    """Compile unambiguous browser steps before sealing, without editing the draft."""
+    known = {item["test"]: item for item in controls}
+    for item in controls:
+        if sum(c["test"] == item["test"] for c in controls) > 1:
+            known.pop(item["test"], None)
+    compiled, changes = [], []
+    for case in cases:
+        steps = list(case.get("steps", []))
+        if case.get("kind", "browser") != "browser" or not steps:
+            compiled.append(case)
+            continue
+        original = list(steps)
+        reasons = []
+        for i, step in enumerate(steps):
+            if step["action"] != "wait" or not step["value"]:
+                continue
+            target, text = step["target"], step["value"]
+            node = known.get(target, {})
+            following = steps[i + 1] if i + 1 < len(steps) else {}
+            if (
+                following == {**step, "action": "fill"}
+                and node.get("empty")
+                and node.get("type") != "password"
+                and not any(s["action"] != "wait" for s in original[:i])
+                and not re.search(
+                    r"初始值|默认值|预填|默认填|默认显示|prefill|initial value", goal, re.I
+                )
+            ):
+                steps[i], steps[i + 1] = following, step
+                reasons.append("先填写空输入框，再核对输入值")
+            elif node.get("empty") and node.get("placeholder") == text:
+                steps[i] = {**step, "action": "placeholder"}
+                reasons.append("读取输入提示，保留原文")
+            elif node.get("heading") == text and node.get("tag") in ("ul", "ol", "div", "table"):
+                steps[i] = {**step, "action": "heading"}
+                reasons.append("核对所属区块的唯一标题")
+        compiled.append({**case, "steps": steps})
+        if reasons:
+            changes.append(dict(title=case["title"], reasons=reasons, before=original, after=steps))
+    return compiled, changes
+
+
+def _compact(value):
+    return "".join(value.split())
+
+
+def infer_fields(value, records):
+    """Recover only whole fields, never patch a number or join unrelated rows."""
+    if not value or value.startswith(("ROWS:", "TABLE:", "MIN_ROWS:")):
+        return None
+    expected = _compact(value)
+    if not records or len(records) > 12:
+        return None
+    # Keep at most two distinct interpretations per prefix. Reject ambiguity.
+    paths = {0: {()}}
+    for row in records:
+        if not isinstance(row, list) or not 2 <= len(row) <= 10:
+            continue
+        if not all(isinstance(s, str) and _compact(s) for s in row):
+            continue
+        prior = {n: set(v) for n, v in paths.items()}
+        for size in range(2, min(5, len(row)) + 1):
+            for fields in combinations(map(_compact, row), size):
+                if any(
+                    a[-1].isdigit() and b[0].isdigit()
+                    for a, b in zip(fields, fields[1:], strict=False)
+                ):
+                    continue
+                text = "".join(fields)
+                for offset, prefixes in prior.items():
+                    if not expected.startswith(text, offset):
+                        continue
+                    endings = paths.setdefault(offset + len(text), set())
+                    for prefix in prefixes:
+                        if len(endings) < 2:
+                            endings.add((*prefix, fields))
+    result = paths.get(len(expected), set())
+    if len(result) == 1:
+        return [list(row) for row in next(iter(result))]
+    return None
+
+
+def repair_readers(cases, checks):
+    targets = {}
+    failed = {}
+    for index, (case, check) in enumerate(zip(cases, checks, strict=False)):
+        diagnostic = check.get("diagnostic")
+        if not diagnostic or check["passed"] or not case.get("contains") or case.get("selector"):
+            continue
+        target, value = diagnostic["target"], diagnostic["value"]
+        assertions = [
+            (case["target"], case["expected"]),
+            *(
+                (s["target"], s["value"])
+                for s in case["steps"]
+                if s["action"] in ("wait", "watchUnchanged")
+            ),
+        ]
+        if (target, value) not in assertions:
+            continue
+        targets.setdefault(target, []).append(diagnostic["records"])
+        failed[index] = [v for v in dict.fromkeys(assertions) if v[0] == target]
+    fixes = []
+    # A scenario stops at the first failed step. Reuse only an unambiguous
+    # field partition observed on the same target in this isolated QA pass.
+    # Each assertion is executed again on its own fresh data.
+    for index, assertions in failed.items():
+        for target, value in assertions:
+            layouts = []
+            for records in targets[target]:
+                fields = infer_fields(value, records)
+                if fields and fields not in layouts:
+                    layouts.append(fields)
+            if len(layouts) == 1:
+                fixes.append(dict(index=index, target=target, value=value, rows=layouts[0]))
+    return fixes
+
+
+def executable(cases, readers):
+    if not readers:
+        return cases
+    result = [dict(c) for c in cases]
+    for item in readers:
+        case = result[item["index"]]
+        if _compact(item["value"]) != "".join(f for row in item["rows"] for f in row):
+            raise ExecutionError("读取字段与冻结预期不一致。")
+        case.setdefault("readers", []).append(item)
+    return result
+
+
+def test_revision(cases, bindings, readers):
+    # Older reports without a reading correction keep their original signature.
+    return signature([cases, bindings, readers] if readers else [cases, bindings])
 
 
 class Binding(BaseModel):

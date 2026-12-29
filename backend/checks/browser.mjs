@@ -17,6 +17,156 @@ const browser = await chromium.launch({
   headless: true,
 })
 const rows = []
+// The application is untrusted. Only expose bounded structural metadata to QA.
+const inspectPage = (page) =>
+  page.evaluate(() => {
+    const visible = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    const result = []
+    for (const el of document.querySelectorAll('[data-test]')) {
+      if (result.length >= 42) break
+      const test = el.getAttribute('data-test')
+      if (!/^[a-zA-Z0-9_-]{1,72}$/.test(test) || !visible(el)) continue
+      const item = { test, tag: el.localName }
+      if (el.matches('input,textarea,select')) {
+        item.type = el.type
+        if (el.type !== 'password') {
+          item.empty = el.value === ''
+          if (el.placeholder) item.placeholder = el.placeholder.slice(0, 90)
+        }
+      }
+      const region = el.closest('section,fieldset,[role=region]')
+      const titles = region ? [...region.querySelectorAll('h1,h2,h3,h4,legend')].filter(visible) : []
+      if (titles.length === 1) item.heading = titles[0].innerText.trim().slice(0, 90)
+      const row = el.querySelector('article,li,tbody tr,[role=row],[role=listitem],[data-test$="-row"],[data-test$="-item"]')
+      if (row) item.row = row.getAttribute('data-test') || row.localName
+      result.push(item)
+    }
+    return result
+  })
+
+// Keep record boundaries even for cards and lists. A hidden value isn't evidence.
+const readRecords = (el, countOnly = false) =>
+  el.evaluateAll((nodes, countOnly) => {
+    const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    const row = 'tr,li,article,[role=row],[role=listitem],[data-test$="-row"],[data-test$="-item"],[data-test$="_row"],[data-test$="_item"]'
+    const roots = nodes.filter(visible)
+    let records = roots
+    if (roots.length === 1 && !roots[0].matches(row)) {
+      const root = roots[0]
+      records = [...root.querySelectorAll(row)].filter((n) => !n.querySelector(row) && !n.closest('thead,tfoot'))
+      if (!records.length) {
+        const children = [...root.children].filter(visible)
+        const same = children.length && children.every((n) =>
+          n.tagName === children[0].tagName && n.getAttribute('data-test') === children[0].getAttribute('data-test'))
+        if (same && children.every((n) => n.childElementCount > 1 || n.hasAttribute('data-test'))) records = children
+        else if (/(?:^|[-_])(item|row|card)$/i.test(root.getAttribute('data-test') || '') &&
+            !children.some((n) => n.childElementCount > 1))
+          records = roots
+      }
+    }
+    return records.filter(visible).slice(0, 60).map((r) => {
+      if (countOnly) return r.innerText.trim() ? [r.innerText.trim()] : []
+      const cells = [...r.querySelectorAll('*')].filter((n) =>
+        !n.childElementCount && !n.matches('input,textarea,select,script,style') && visible(n))
+      return cells.map((n) => n.innerText?.trim()).filter(Boolean).slice(0, 24)
+    })
+  }, countOnly)
+
+const compact = (v) => v.replace(/\s+/g, '')
+const measureAppearance = (page, options) => page.evaluate((rules) => {
+  const rgb = (s) => /^rgba?\(/.test(s) ? s.match(/[\d.]+/g).map(Number) : []
+  const warm = ([r,g,b,a = 1]) => a > 0.8 && r > b + 6 && r >= g && g >= b
+  const luminance = (c) => c.slice(0, 3).reduce((sum, channel, i) => {
+    const v = channel / 255
+    return sum + [0.2126, 0.7152, 0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+  }, 0)
+  const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && n.innerText?.trim()
+  const background = (n) => {
+    for (; n; n = n.parentElement) {
+      const style = getComputedStyle(n)
+      const color = rgb(style.backgroundColor)
+      if (style.backgroundImage !== 'none' || !color.length || (color[3] > 0 && color[3] < 1)) return null
+      if (color.length === 3 || color[3] === 1) return color
+    }
+    return [255,255,255]
+  }
+  const copy = [...document.querySelectorAll('main p,main li,main address,article p,section p,section li,section address')].filter(visible)
+  const samples = copy.length ? copy.slice(0, 60) : [...document.querySelectorAll('p,li,address')].filter(visible).slice(0,60)
+  const details = []
+  let ok = true
+  if (rules.warm) {
+    const blocks = [document.body, ...document.querySelectorAll('main,section,header,article,#root')]
+    const heads = [...document.querySelectorAll('h1,h2,h3,button,a')].filter(visible)
+    const base = blocks.filter(visible).some((n) => {
+      const r = n.getBoundingClientRect()
+      return r.width * r.height >= innerWidth * innerHeight / 10 && warm(rgb(getComputedStyle(n).backgroundColor))
+    })
+    const accent = heads.some((n) => warm(rgb(getComputedStyle(n).color)) || warm(rgb(getComputedStyle(n).backgroundColor)))
+    ok = ok && (base || (rules.warm !== 'background' && accent))
+    details.push('暖色背景' + (base ? '已检测' : '未检测'), '暖色强调' + (accent ? '已检测' : '未检测'))
+  }
+  if (rules.contrast || 'readable' in rules) {
+    if (!samples.length) return { ok: false, uncertain: true, actual: '未找到可测量的正文' }
+    if (rules.contrast) {
+      let min = Infinity
+      for (const el of samples) {
+        const bg = background(el)
+        const fg = rgb(getComputedStyle(el).color)
+        if (!bg || !fg.length || fg[3] < 1)
+          return { ok: false, uncertain: true, actual: '文字或背景含图片、渐变或半透明图层，需补充视觉证据' }
+        const [a,b] = [luminance(bg), luminance(fg)].sort((x,y) => x-y)
+        min = Math.min(min, (b+.05)/(a+.05))
+      }
+      ok = ok && min >= rules.contrast
+      details.push('最低正文对比度 ' + min.toFixed(2) + ' 比 1')
+    }
+    if ('readable' in rules) {
+      const size = Math.min(...samples.map((n) => parseFloat(getComputedStyle(n).fontSize)))
+      const clipped = document.documentElement.scrollWidth > innerWidth + 2 || samples.some((n) => {
+        const rect = n.getBoundingClientRect()
+        return rect.left < -2 || rect.right > innerWidth + 2 ||
+          (n.clientWidth && n.scrollWidth > n.clientWidth + 2)
+      })
+      ok = ok && size >= rules.readable && !clipped
+      details.push('最小正文字号 ' + size + 'px', clipped ? '正文溢出' : '正文无横向溢出')
+    }
+  }
+  return { ok, actual: details.join('，') }
+}, options)
+
+function matchRecords(records, wanted) {
+  if (!Array.isArray(wanted) || !wanted.length) return false
+  let index = 0
+  for (const record of records) {
+    const fields = wanted[index]
+    if (!Array.isArray(fields) || fields.length < 2) return false
+    const values = record.map(compact)
+    if (fields.every((field) => {
+      const pos = values.indexOf(compact(field))
+      if (pos < 0) return false
+      values.splice(pos, 1)
+      return true
+    })) index++
+    if (index === wanted.length) return true
+  }
+  return false
+}
+
+const structured = (value) => /^(ROWS:|MIN_ROWS:|NONEMPTY$)/.test(value)
+const readStructured = async (el, value) => {
+  if (value === 'NONEMPTY') {
+    const texts = await el.evaluateAll((nodes) => nodes.filter((n) =>
+      n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    ).map((n) => n.innerText.trim()))
+    return { ok: texts.length > 0 && texts.every(Boolean), actual: texts.join('\n').slice(0, 240) }
+  }
+  const records = await readRecords(el, value.startsWith('MIN_ROWS:'))
+  if (value.startsWith('MIN_ROWS:')) {
+    const count = records.filter((fields) => fields.length).length
+    return { ok: count >= Number(value.slice(9)), actual: '可见记录 ' + count + ' 条' }
+  }
+  return { ok: matchRecords(records, JSON.parse(value.slice(5))), actual: JSON.stringify(records).slice(0, 360) }
+}
 // Match a whole table without concatenating unrelated rows.
 function tableSpec(value) {
   if (value.startsWith('TABLE:')) {
@@ -51,8 +201,19 @@ function tableSpec(value) {
 const readTable = (el) =>
   el.evaluate((node) => {
     const tables = node.matches('table') ? [node] : Array.from(node.querySelectorAll('table'))
-    if (tables.length !== 1) return 'Expected one table'
     const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    if (!tables.length) {
+      // A labelled list of records can have exactly the same rows and columns.
+      // Account for every visible data row and cell, in order, including extras.
+      const named = 'li,[role=row],[role=listitem],[data-test$="-row"],[data-test$="-item"],[data-test$="_row"],[data-test$="_item"]'
+      const items = [...node.children].filter(visible).filter((n) =>
+        n.matches(named) || (!n.matches('header,h1,h2,h3,h4,[role=heading]') &&
+          !n.querySelector('h1,h2,h3,h4,[role=heading]')))
+      if (items.length && items.every((item) => item.matches(named) && item.children.length &&
+        ![...item.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())))
+        return JSON.stringify(items.map((item) => [...item.children].map((cell) => visible(cell) ? cell.innerText.trim() : null)))
+    }
+    if (tables.length !== 1) return 'Expected one table'
     return JSON.stringify(
       [...tables[0].tBodies]
         .flatMap((b) => [...b.rows])
@@ -61,6 +222,7 @@ const readTable = (el) =>
     )
   })
 function compare(c, actual) {
+  if (c.structured) return c.structured.ok
   if (c.tableSpec) return JSON.stringify(c.tableSpec) === actual
   if (!c.contains) return actual === c.expected
   // Compare explicit table columns as one contiguous row. Never join different rows.
@@ -94,6 +256,7 @@ try {
     const runtimeErrors = []
     const steps = [...(c.steps || [])]
     const observations = []
+    let diagnostic
     const inFlight = new Set()
     page.on('request', (req) => {
       if (new URL(req.url()).pathname.startsWith('/api/')) inFlight.add(req)
@@ -171,12 +334,23 @@ try {
         )
         if (runtimeErrors.length) throw Error(runtimeErrors[0])
         actual = 'mounted'
-        rows.push({ passed: true })
+        rows.push({ passed: true, dom: await inspectPage(page) })
         continue
       }
       const find = (t) => page.locator('[data-test="' + (data.bindings?.[t] || t) + '"]')
       const seen = new Set()
       const removed = []
+      const preserved = []
+      const reader = (target, value) => {
+        const fields = c.readers?.find((item) => item.target === target && item.value === value)
+        return fields ? 'ROWS:' + JSON.stringify(fields.rows) : value
+      }
+      const diagnose = async (target, value, el) => {
+        if (!value || structured(value) || tableSpec(value) || inFlight.size || runtimeErrors.length) return
+        const records = await readRecords(el)
+        if (records.length && records.length <= 12 && JSON.stringify(records).length < 2400)
+          diagnostic = { target, value, records }
+      }
       const visibleValues = (el) =>
         el.evaluateAll((nodes) =>
           nodes
@@ -187,6 +361,13 @@ try {
         )
       const stillVisible = async (s) => {
         const el = find(s.target)
+        const value = reader(s.target, s.value)
+        if (structured(value)) return (await readStructured(el, value)).ok
+        if (s.action === 'heading' || s.action === 'placeholder') {
+          const matches = (await inspectPage(page)).filter((v) => v.test === (data.bindings?.[s.target] || s.target))
+          return matches.length === 1 && matches[0][s.action] === s.value &&
+            (s.action !== 'placeholder' || matches[0].empty)
+        }
         const spec = tableSpec(s.value || '')
         if (spec) {
           if ((await el.count()) !== 1 || !(await el.isVisible())) return false
@@ -293,7 +474,7 @@ try {
           }
           if (!option) throw Error('locator.selectOption: no unique enabled option')
           await el.selectOption(option)
-        } else if (s.action === 'wait' || s.action === 'watchRemoval') {
+        } else if (['wait', 'watchRemoval', 'watchUnchanged', 'heading', 'placeholder'].includes(s.action)) {
           let matched = false
           for (let j = 0; j < 36 && !matched; j++) {
             matched = await stillVisible(s)
@@ -314,14 +495,19 @@ try {
               ) {
                 const expected = JSON.stringify(s.value.slice(0, 110))
                 const observed = JSON.stringify(current[0].slice(0, 110))
+                await diagnose(s.target, s.value, el)
                 throw Error('Visible ' + s.target + ' expected ' + expected + ', observed ' + observed)
               }
             }
           }
-          if (!matched)
+          if (!matched) {
+            await diagnose(s.target, s.value, el)
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
+          }
           seen.add(JSON.stringify([s.target, s.value]))
           if (s.action === 'watchRemoval') removed.push(s)
+          if (s.action === 'watchUnchanged')
+            preserved.push({ target: s.target, before: await visibleValues(el) })
         } else if (s.action === 'gone') {
           if (!s.value.trim() || !seen.has(JSON.stringify([s.target, s.value]))) {
             category = 'evidence'
@@ -332,10 +518,12 @@ try {
       }
       if (c.contains && !c.property) c.tableSpec = tableSpec(c.expected)
       const targets = c.selector ? page.locator(c.selector).first() : find(c.target)
+      const mode = reader(c.target, c.expected)
+      const isStructured = c.contains && !c.property && !c.selector && structured(mode)
       // A text assertion can refer to one row in a repeated list. Keep actions
       // and property checks strict, and never concatenate text across rows.
-      const anyRow = c.contains && !c.property && !c.selector && !c.tableSpec
-      let el = anyRow ? targets.first() : targets
+      const anyRow = c.contains && !c.property && !c.selector && !c.tableSpec && !isStructured
+      let el = anyRow || isStructured ? targets.first() : targets
       await el.waitFor({ state: 'visible' })
       if (anyRow) {
         for (let i = 0; i < 28; i++) {
@@ -350,6 +538,7 @@ try {
             break
           }
           if (i === 27) {
+            await diagnose(c.target, c.expected, targets)
             actual = JSON.stringify(texts.slice(0, 5)).slice(0, 320)
             throw Error('No visible row matched. Observed ' + actual)
           }
@@ -368,7 +557,14 @@ try {
         await document.fonts.ready
       })
       for (let i = 0; i < 28; i++) {
-        actual = c.property
+        if (c.appearance) {
+          c.structured = await measureAppearance(page, c.appearance)
+          if (c.structured.uncertain) category = 'evidence'
+          actual = c.structured.actual
+          break
+        }
+        if (isStructured) c.structured = await readStructured(targets, mode)
+        actual = isStructured ? c.structured.actual : c.property
           ? await el.evaluate((n, p) => getComputedStyle(n).getPropertyValue(p), c.property)
           : c.tableSpec
             ? await readTable(el)
@@ -379,6 +575,18 @@ try {
         await page.waitForTimeout(100)
       }
       // Recheck at the final visible state, so a transient empty render cannot prove removal.
+      if (preserved.length) {
+        const until = Date.now() + 4000
+        do {
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+        } while (inFlight.size && Date.now() < until)
+        if (inFlight.size) throw Error('Timeout waiting for final state')
+        for (const { target, before } of preserved) {
+          if (!before.length || JSON.stringify(await visibleValues(find(target))) !== JSON.stringify(before))
+            throw Error(target + ' 的可见记录发生了变化')
+          observations.push(target + ' · 操作前后可见记录一致')
+        }
+      }
       for (const step of removed) {
         if (await stillVisible(step)) throw Error(step.target + ' 仍显示旧值 ' + step.value)
         observations.push(step.target + ' · 已先确认显示，操作后不再显示 ' + step.value)
@@ -446,6 +654,7 @@ try {
       actual,
       passed,
       category: passed ? 'pass' : category,
+      diagnostic,
       observations,
       evidence: c.evidence,
     })

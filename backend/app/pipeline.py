@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import ValidationError
@@ -64,6 +65,7 @@ def verdict(rows, prior, repairs):
 
 
 def perform(flow, parent):
+    started = time.monotonic()
     job = flow.job
     config = flow.config
     remote = job.get("remote", False)
@@ -165,7 +167,10 @@ def perform(flow, parent):
                 },
             )
         # Vercel consumers yield at durable boundaries. Local workers continue in-process.
-        pause = bool(config.hosted and next_phase)
+        # The routing checkpoint is already durable. A quick intent can start
+        # planning in this invocation instead of waiting through a queue handoff.
+        inline_plan = kind == "intent" and next_phase == "plan" and time.monotonic() - started < 10
+        pause = bool(config.hosted and next_phase and not inline_plan)
         flow.emit(actor, kind, message, status, details=info, pause=pause, **kw)
         return pause
 
@@ -223,9 +228,13 @@ def perform(flow, parent):
             req["关联代码"] = coding.toolkit.retrieve(files, ctx["用户"], "QA")
             req.update(
                 {
-                    "接口与数据表": surface,
+                    "接口与数据表": {k: v for k, v in surface.items() if k != "dom"},
                     "本次改动": state.get("files", []),
-                    "已有场景": [t["title"] for t in state.get("_design", [])],
+                    "已有场景": [
+                        {k: t[k] for k in ("title", "target", "expected") if k in t}
+                        for t in state.get("_design", [])
+                    ],
+                    "真实页面结构": surface.get("dom", []),
                 }
             )
         linked = state["plan"].get("requirements")
@@ -233,6 +242,10 @@ def perform(flow, parent):
             return coding.independent(roles, req, commerce, after)
         criteria = state["plan"]["acceptance"]
         prior = state.get("_design", []) + state.get("_backend_checks", []) if after else []
+        if after:
+            appearance = acceptance.appearance_checks(state["plan"])
+            prior = prior + appearance
+            req["浏览器已单独测量的外观项目"] = [test["expected"] for test in appearance]
         req["对应标准"] = list(enumerate(criteria, 1))
         req["尚无用例的标准"] = acceptance.missing_rules(prior, criteria)
         if linked:
@@ -243,8 +256,14 @@ def perform(flow, parent):
         for _ in range(2):
             try:
                 new = coding.independent(roles, req, False, after)
+                new, corrections = qa_signals.guard_rejections(new, state["plan"], job["text"])
                 new = acceptance.bind_browser_checks(new, surface if after else {})
+                acceptance.check_display_examples(
+                    new, state["plan"], job["text"], surface.get("dom", []) if after else []
+                )
                 missing = acceptance.missing_rules(prior + extra + new, criteria)
+                if corrections:
+                    state.setdefault("_qa_draft_changes", []).extend(corrections)
                 extra.extend(new)
                 if linked:
                     missing = [
@@ -269,6 +288,8 @@ def perform(flow, parent):
                 else:
                     detail = str(exc)
                 req["上次定义的问题"] = detail[:240]
+                req["修订要求"] = "保留原始业务条件与操作范围，修正上次的检查方式。"
+                state.setdefault("_qa_feedback", []).append(detail[:240])
         if not extra:
             message = req.get("上次定义的问题", "没有返回可执行的页面断言。")
             state["_qa_error"] = message
@@ -353,10 +374,15 @@ def perform(flow, parent):
                     publication=package,
                     details={"buildSeconds": elapsed},
                 )
+            if needs_model:
+                update("Router", "reading", "正在阅读你的需求，确认要做的内容。", "running")
             intent = (
                 {"intent": "create" if sample else "change", "scope": "受控操作"}
                 if not needs_model
-                else coding.route(roles, ctx)
+                else coding.route(
+                    roles,
+                    {k: value for k, value in ctx.items() if k not in ("页面", "API", "工程文件")},
+                )
             )
             if intent["intent"] == "question":
                 answer = roles.ask(coding.Advice, "根据当前工程回答用户问题，不写代码。", ctx)
@@ -411,6 +437,8 @@ def perform(flow, parent):
             ):
                 return
         elif phase == "plan":
+            if needs_model:
+                update("Leader", "planning", "正在整理功能和检查要点。", "planning")
             ctx["复现结果"] = state.get("reproduction")
             ctx["原文片段"] = state.get("_route", {}).get("parts", [])
             if parent:
@@ -429,7 +457,12 @@ def perform(flow, parent):
                         "已有商品订单参考包含注册、角色、商品、库存、订单和销售。约定用 gate,name,password,enter,switch,logout,new,title,sku,price,initial,save,stock-0,plus-0,checkout,cancel-0,total 等现有控件。"
                     )
                 try:
-                    plan = roles.architect(ctx)
+                    # Omit starter code for new projects only. ER still gets its tools and source.
+                    plan = roles.architect(
+                        ctx
+                        if parent
+                        else {k: v for k, v in ctx.items() if k not in ("页面", "API", "工程文件")}
+                    )
                 except ValueError as exc:
                     message = (
                         str(exc)
@@ -561,7 +594,12 @@ def perform(flow, parent):
                         "design",
                         f"已建立 {len(design) + len(contract(files))} 项初始检查。",
                         dispatch="design",
-                        details={"_design": design, "_qa_error": state.get("_qa_error")},
+                        details={
+                            "_design": design,
+                            "_qa_error": state.get("_qa_error"),
+                            "_qa_feedback": state.get("_qa_feedback", []),
+                            "_qa_draft_changes": state.get("_qa_draft_changes", []),
+                        },
                     )
             progress = signature([signature(files), observations])
             repeats = state.get("_noProgress", 0) + 1 if state.get("_progress") == progress else 0
@@ -837,7 +875,16 @@ def perform(flow, parent):
                         details={"_design": initial, "_qa_error": state.get("_qa_error")},
                     )
                 extra = qa_design(True)
-                api_cases = state.get("_backend_checks", [])
+                if state.get("_qa_feedback"):
+                    update(
+                        "QA",
+                        "test_review",
+                        "已重新核对检查步骤和原始需求。",
+                        details={"qaFeedback": state["_qa_feedback"]},
+                    )
+                api_cases = state.get("_backend_checks", []) + acceptance.appearance_checks(
+                    state["plan"]
+                )
                 if custom_creation() or state["plan"].get("requirements"):
                     missing = acceptance.missing_rules(
                         initial + api_cases + extra, state["plan"]["acceptance"]
@@ -861,7 +908,18 @@ def perform(flow, parent):
                     prior = [
                         c for c in prior if (c.get("selector"), c.get("property")) not in props
                     ]
-                current = unique(initial + extra + api_cases)
+                compiled, changes = qa_signals.prepare(
+                    initial + extra, surface.get("dom", []), job["text"]
+                )
+                changes = [*state.get("_qa_draft_changes", []), *changes]
+                if changes:
+                    update(
+                        "QA",
+                        "test_adjusted",
+                        f"根据页面实际布局修正了 {len(changes)} 项检查的操作方式。",
+                        details={"qaCorrections": changes},
+                    )
+                current = unique(compiled + api_cases)
                 links = acceptance.coverage(current, state["plan"])
                 gaps = [i for i, ids in enumerate(links, 1) if not ids]
                 if gaps:
@@ -876,7 +934,7 @@ def perform(flow, parent):
                 # Current indices must not bind to reused rule numbers from historical suites.
                 prior = prior + state.get("_proposed", [])
                 suite = unique(
-                    (current + prior if links else prior + initial + extra + api_cases)
+                    (current + prior if links else prior + compiled + api_cases)
                     + contract(files)
                     + state.get("_visual", [])
                 )
@@ -926,14 +984,23 @@ def perform(flow, parent):
                 assigned=True,
             )
             try:
-                result = run("qa", html=html, cases=cases, bindings=state.get("bindings", {}))
+                readers = state.get("qaReaders", [])
+                result = run(
+                    "qa",
+                    html=html,
+                    cases=qa_signals.executable(cases, readers),
+                    bindings=state.get("bindings", {}),
+                )
                 checks = result["checks"]
                 if len(checks) != len(cases) or any(
                     a["title"] != b["title"] or a["expected"] != b["expected"]
                     for a, b in zip(checks, cases, strict=True)
                 ):
                     raise ExecutionError("验收证据不完整。")
-                decision = verdict(checks, flow.reports, flow.repairs)
+                fixes = qa_signals.repair_readers(cases, checks) if not retry else []
+                for check in checks:
+                    check.pop("diagnostic", None)
+                decision = "verify" if fixes else verdict(checks, flow.reports, flow.repairs)
                 pictures = dict(state.get("_pictures", {}))
                 manual = False
                 if decision == "publish" and any(c.get("image") for c in cases):
@@ -953,6 +1020,7 @@ def perform(flow, parent):
                 for check in checks:
                     check.pop("evidence", None)
             except ExecutionError as exc:
+                fixes = []
                 result = {"elapsed": 0}
                 checks = [
                     dict(
@@ -970,7 +1038,9 @@ def perform(flow, parent):
                 "candidateId": sealed["artifact"],
                 "executionId": execution_id(dispatch),
                 "dispatch": dispatch,
-                "testRevision": signature([cases, state.get("bindings", {})]),
+                "testRevision": qa_signals.test_revision(
+                    cases, state.get("bindings", {}), state.get("qaReaders", [])
+                ),
                 "requirementRevision": signature([state["plan"], state.get("coverage", [])]),
                 "environment": result.get("environment", "isolated-test"),
                 "checks": checks,
@@ -988,14 +1058,27 @@ def perform(flow, parent):
                         details={"inconclusive": checks},
                         dispatch=dispatch,
                     )
+                revised = [
+                    *state.get("qaReaders", []),
+                    *(f for f in fixes if f not in state.get("qaReaders", [])),
+                ]
+                audit = {
+                    **record,
+                    "before": state.get("qaReaders", []),
+                    "after": revised,
+                }
                 if update(
                     "QA",
                     "retry",
-                    "补证后重新验收，不扣返修次数。",
+                    f"已将 {len(fixes)} 项检查改为逐条核对同一条记录的字段，正在重新检查。"
+                    if fixes
+                    else "正在重新确认页面控件和检查结果。",
                     "testing",
                     details={
                         "_retry": retry + 1,
                         "inconclusive": checks,
+                        "qaReaders": revised,
+                        "qaRechecks": [*state.get("qaRechecks", []), audit],
                         "bindings": {
                             **state.get("bindings", {}),
                             **qa_signals.locate(roles, cases, files, checks),

@@ -17,7 +17,7 @@ from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from . import storage
+from . import observations, storage
 from .config import Settings
 from .db import (
     Assignment,
@@ -531,7 +531,12 @@ def create_app(config=None, *, start_worker=True):
             base_version=p.version,
             seq=0,
         )
-        if (
+        readers = (
+            observations.measurement_retry(old.result, old.text, old.repairs)
+            if retry and old.status == "failed"
+            else []
+        )
+        if readers or (
             retry
             and old.status == "blocked"
             and old.result.get("inconclusive")
@@ -553,7 +558,7 @@ def create_app(config=None, *, start_worker=True):
                 sealed["artifact"],
                 sealed["commit"],
                 sealed["manifest"],
-                old.repairs,
+                old.repairs - 1 if readers else old.repairs,
                 old.result["suite"],
             ):
                 raise HTTPException(409, "原候选与冻结证据不一致，不能重试。")
@@ -571,6 +576,9 @@ def create_app(config=None, *, start_worker=True):
                     "_pictures",
                     "_retry",
                     "_observations",
+                    "error",
+                    "_error",
+                    "_failures",
                 )
             }
             r.result.update(
@@ -584,6 +592,18 @@ def create_app(config=None, *, start_worker=True):
                     suiteId=old.result.get("suiteId"),
                 ),
             )
+            if readers:
+                r.result.update(
+                    qaReaders=readers,
+                    qaRechecks=[
+                        *old.result.get("qaRechecks", []),
+                        dict(
+                            before=[],
+                            after=readers,
+                            executionId=old.result["reports"][-1]["executionId"],
+                        ),
+                    ],
+                )
         elif (
             retry
             and old.status in ("blocked", "failed")

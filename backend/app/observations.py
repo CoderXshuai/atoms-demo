@@ -314,12 +314,83 @@ def repair_readers(cases, checks):
     return fixes
 
 
+def measurement_retry(state, goal, repairs):
+    """Explicit retry after a failed repair build. Never approve from old observations."""
+    reports, cases = state.get("reports"), state.get("suite")
+    sealed = state.get("_sealed")
+    if not (
+        reports
+        and cases
+        and sealed
+        and repairs
+        and state.get("_phase") == "build"
+        and state.get("draft") == sealed.get("artifact")
+        and not state.get("retryEvidence")
+        and not state.get("qaReaders")
+    ):
+        return []
+    last = reports[-1]
+    checks = last.get("checks", [])
+    if (
+        last.get("attempt") != repairs - 1
+        or not last.get("executionId")
+        or last.get("candidateId") != sealed["artifact"]
+        or last.get("commit") != sealed["commit"]
+        or last.get("manifest") != sealed["manifest"]
+        or last.get("suiteId") != state.get("suiteId")
+        or signature(cases) != state.get("suiteId")
+        or last.get("testRevision") != test_revision(cases, state.get("bindings", {}), [])
+        or len(checks) != len(cases)
+    ):
+        return []
+    reviewed, _ = prepare(cases, [], goal, state.get("plan"))
+    readers = []
+    for index, (case, check) in enumerate(zip(reviewed, checks, strict=True)):
+        if check["passed"]:
+            continue
+        actual = check.get("actual", "")
+        labels = case.get("rowUnits", {})
+        # A matching label is a reason to gather new evidence, never proof of
+        # a correct result. The entire frozen suite still has to pass.
+        if not (
+            case.get("kind", "browser") == "browser"
+            and case.get("contains")
+            and isinstance(actual, str)
+            and check["title"] == case["title"]
+            and check["expected"] == case["expected"]
+            and (
+                "ROWS:" in actual
+                or (actual.startswith("[[") and case["expected"].startswith("ROWS:"))
+            )
+            and any(
+                re.search(
+                    r"[:：]\s*"
+                    + re.escape(_compact(v).removesuffix(u))
+                    + r"\s*"
+                    + re.escape(u)
+                    + r"(?![\w.])",
+                    actual,
+                )
+                for v, u in labels.items()
+            )
+        ):
+            return []
+        readers.append(dict(index=index, measurementUnits=labels))
+    # Do not retry if the current compiler already supplied the same information.
+    if not any(cases[r["index"]].get("rowUnits") != r["measurementUnits"] for r in readers):
+        return []
+    return readers
+
+
 def executable(cases, readers):
     if not readers:
         return cases
     result = [dict(c) for c in cases]
     for item in readers:
         case = result[item["index"]]
+        if "measurementUnits" in item:
+            case["rowUnits"] = item["measurementUnits"]
+            continue
         if _compact(item["value"]) != "".join(f for row in item["rows"] for f in row):
             raise ExecutionError("读取字段与冻结预期不一致。")
         case.setdefault("readers", []).append(item)

@@ -357,6 +357,133 @@ def test_browser_checks_labelled_measurements_in_one_record(tmp_path):
     )
 
 
+def test_explicit_retry_verifies_sealed_build_after_reader_upgrade(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import executor, history
+    from app.config import Settings
+    from app.db import Run, uid
+    from app.engine import Flow
+    from app.main import create_app
+    from app.workspace import base
+
+    cfg = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        hosted=False,
+        database_url="",
+        worker_url="",
+        openai_api_key="unit-test",
+        openai_model="unit-test",
+        secure_cookie=False,
+        demo_access_key="unit-demo",
+    )
+    app = create_app(cfg, start_worker=False)
+    headers = {"X-Atoms-Client": "workbench", "Authorization": "Bearer unit-demo"}
+    goal = "展示 21 人与 3.50 小时"
+    spec = 'ROWS:[["21 人","3.50 小时"]]'
+    suite = [check([], spec), dict(check([], "ok"), title="unaffected")]
+    seen = '[["人数：21 人","用时：3.50 小时"]]'
+    files, key = base(), uid()
+    commit = history.save(tmp_path, key, files, "<main></main>")
+    sealed = dict(artifact=key, commit=commit, manifest=signature(files), schema={"studio": True})
+    report = dict(
+        attempt=0,
+        candidateId=key,
+        commit=commit,
+        manifest=signature(files),
+        executionId=uid(),
+        suiteId=signature(suite),
+        testRevision=qa.test_revision(suite, {}, []),
+        checks=[
+            dict(title="verify", expected=spec, actual=seen, passed=False),
+            dict(title="unaffected", expected="ok", actual="ok", passed=True),
+        ],
+    )
+    state = dict(
+        _sealed=sealed,
+        draft=key,
+        _phase="build",
+        suite=suite,
+        suiteId=signature(suite),
+        plan={"acceptance": [goal]},
+        reports=[report],
+        error="failed repair build",
+    )
+    for mutation in ("unrelated", "wrong revision", "already retried", "new number"):
+        bad = deepcopy(state)
+        if mutation == "unrelated":
+            bad["reports"][0]["checks"][1]["passed"] = False
+        elif mutation == "wrong revision":
+            bad["reports"][0]["testRevision"] = uid()
+        elif mutation == "already retried":
+            bad["retryEvidence"] = {"commit": commit}
+        else:
+            bad["reports"][0]["checks"][0]["actual"] = '[["人数：210 人","用时：3.5 小时"]]'
+        assert not qa.measurement_retry(bad, goal, 1)
+
+    executed = []
+
+    def run(config, source, action, **kwargs):
+        if action == "upgrade":
+            return dict(schema={}, snapshot="UEdETVA=", elapsed=1)
+        assert action == "qa" and source == files
+        cases = kwargs["cases"]
+        executed.append(cases)
+        assert cases[0]["rowUnits"] == {"21 人": "人", "3.50 小时": "小时"}
+        assert cases[0]["expected"] == spec and cases[1] == suite[1]
+        return dict(checks=[{**row, "passed": True} for row in report["checks"]], elapsed=1)
+
+    monkeypatch.setattr(executor, "execute", run)
+    monkeypatch.setattr("app.instances.save_data", lambda *_: uid())
+    with TestClient(app, headers=headers) as client:
+        client.get("/api/session")
+        client.post("/api/projects", json=dict(text=goal, request_id=uid())).raise_for_status()
+        log = app.state.journal
+        job = log.claim()
+        log.update(
+            job,
+            seq=job["seq"] + 1,
+            actor="QA",
+            kind="freeze",
+            message="ready",
+            status="testing",
+            details=state,
+            candidate=sealed,
+        )
+        log.update(
+            job,
+            seq=job["seq"] + 2,
+            actor="ER",
+            kind="repair",
+            message="repair",
+            status="repairing",
+            repair=True,
+        )
+        log.update(
+            job,
+            seq=job["seq"] + 3,
+            actor="ER",
+            kind="build_failed",
+            message="stop",
+            status="failed",
+        )
+        reply = client.post("/api/runs/" + job["id"] + "/retry", json=dict(request_id=uid()))
+        reply.raise_for_status()
+        retry = log.claim()
+        assert retry["repairs"] == 1 and retry["result"]["_phase"] == "recheck"
+        assert retry["result"]["suite"] == suite and "reports" not in retry["result"]
+        Flow(cfg, log, retry).execute()
+        with log.sessions() as db:
+            old, new = db.get(Run, job["id"]), db.get(Run, retry["id"])
+            assert old.status == "failed" and old.result["reports"] == [report]
+            assert new.status == "delivered" and new.repairs == 1 and len(executed) == 1
+            latest = new.result["reports"][-1]
+            assert latest["commit"] == commit and latest["suiteId"] == report["suiteId"]
+            assert latest["testRevision"] != report["testRevision"]
+            assert latest["executionId"] != report["executionId"]
+
+
 def test_browser_checks_painted_background_not_covered_css_or_accent(tmp_path):
     import os
 

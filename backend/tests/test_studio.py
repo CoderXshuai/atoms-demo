@@ -82,6 +82,7 @@ def test_verdict_requires_progress():
 def setup(tmp_path):
     cfg = Settings(
         _env_file=None,
+        demo_access_key="unit-demo",
         data_dir=tmp_path,
         database_url="",
         hosted=False,
@@ -89,7 +90,8 @@ def setup(tmp_path):
         secure_cookie=False,
     )
     app = create_app(cfg, start_worker=False)
-    with TestClient(app, headers={"X-Atoms-Client": "workbench"}) as c:
+    headers = {"X-Atoms-Client": "workbench", "Authorization": "Bearer unit-demo"}
+    with TestClient(app, headers=headers) as c:
         c.get("/api/session")
         yield c, app.state.journal, cfg
 

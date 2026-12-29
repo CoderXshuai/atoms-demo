@@ -8,8 +8,6 @@ export type Settings = {
   hosted: boolean
   ai: boolean
   database: string
-  hourly: number
-  daily: number
 }
 export type Notice = { seq: number; actor: string; kind: string; message: string; created: number }
 export type Check = {
@@ -195,11 +193,106 @@ export const statusText: Record<string, string> = {
   superseded: '需求已更新',
 }
 
-export async function api<T>(path: string, body?: unknown, method?: string): Promise<T> {
+const storageKey = 'atoms.demoAccess'
+type AccessState = {
+  code: string
+  status: '未填写' | '有效' | '无效' | '待验证'
+  editing: boolean
+  checking: boolean
+  message: string
+  resume?: (confirmed: boolean) => void
+}
+export const useAccess = create<AccessState>(() => ({
+  code: '',
+  status: '未填写',
+  editing: false,
+  checking: false,
+  message: '',
+}))
+
+export async function verifyAccess(code: string, automatic = false) {
+  if (useAccess.getState().checking) return
+  useAccess.setState({ checking: true, message: '' })
+  try {
+    const settings = await api<Settings>('/session', {}, 'POST', code)
+    if (!automatic) {
+      try {
+        localStorage.setItem(storageKey, code)
+      } catch {
+        useApp.getState().warn('浏览器禁止本地存储，本次体验码仅在当前页面有效。')
+      }
+    }
+    useApp.setState({ settings })
+    const { resume } = useAccess.getState()
+    useAccess.setState({ code, status: '有效', editing: false, resume: undefined })
+    resume?.(true)
+  } catch (e) {
+    const current = useAccess.getState()
+    const invalid = e instanceof InvalidCode
+    useAccess.setState({
+      status: current.code === code ? (invalid ? '无效' : '待验证') : current.status,
+      message: invalid ? '体验码无效，请重新输入。' : (e as Error).message,
+    })
+  } finally {
+    useAccess.setState({ checking: false })
+  }
+}
+
+export async function restoreAccess() {
+  try {
+    useApp.setState({ settings: await api<Settings>('/session') })
+  } catch (e) {
+    useApp.getState().warn((e as Error).message)
+    return
+  }
+  try {
+    const code = localStorage.getItem(storageKey)
+    if (code && !useAccess.getState().editing) {
+      useAccess.setState({ code, status: '待验证' })
+      await verifyAccess(code, true)
+    }
+  } catch {
+    // Storage may be disabled.
+  }
+}
+
+export async function taskApi<T>(path: string, body: unknown): Promise<T> {
+  for (;;) {
+    const { code, status, resume } = useAccess.getState()
+    if (!code || status === '无效') {
+      if (resume) throw Error('请先完成当前体验码验证。')
+      const confirmed = await new Promise<boolean>((resolve) => {
+        useAccess.setState({
+          editing: true,
+          message: code ? '体验码无效，请重新输入。' : '',
+          resume: resolve,
+        })
+      })
+      if (!confirmed) throw Error('已取消，未提交任务。')
+      continue
+    }
+    try {
+      const result = await api<T>(path, body, 'POST', code)
+      if (useAccess.getState().code === code) useAccess.setState({ status: '有效' })
+      return result
+    } catch (e) {
+      if (!(e instanceof InvalidCode)) throw e
+      if (useAccess.getState().code === code) useAccess.setState({ status: '无效' })
+    }
+  }
+}
+
+class InvalidCode extends Error {}
+
+export async function api<T>(path: string, body?: unknown, method?: string, code?: string): Promise<T> {
   const send = () =>
     fetch('/api' + path, {
       method: method || (body ? 'POST' : 'GET'),
-      headers: { 'Content-Type': 'application/json', 'X-Atoms-Client': 'workbench' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Atoms-Client': 'workbench',
+        ...(code ? { Authorization: 'Bearer ' + code } : {}),
+      },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(path.endsWith('/invoke') ? 265000 : 32000),
     })
@@ -215,6 +308,8 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
     res = await send()
   }
   if (!res.ok) {
+    if (code && res.status === 401 && res.headers.get('WWW-Authenticate') === 'Bearer realm="atoms-demo"')
+      throw new InvalidCode()
     const data = await res.json().catch(() => null)
     throw Error(
       typeof data?.detail === 'string' ? data.detail : '连接失败，请稍后重试（' + res.status + '）',
@@ -228,7 +323,6 @@ type State = {
   project: Detail | null
   busy: boolean
   error: string
-  init: () => Promise<void>
   navigate: (id?: string, move?: boolean) => Promise<void>
   refresh: (id: string) => Promise<void>
   submit: (op: Operation) => Promise<void>
@@ -244,14 +338,6 @@ export const useApp = create<State>((set, get) => ({
   busy: false,
   error: '',
   warn: (error) => set({ error }),
-  init: async () => {
-    try {
-      set({ settings: await api<Settings>('/session') })
-      await get().navigate(location.pathname.split('/p/')[1], false)
-    } catch (e) {
-      get().warn((e as Error).message)
-    }
-  },
   navigate: async (id, move = true) => {
     const seq = ++nav
     if (move) history.pushState(null, '', id ? '/p/' + id : '/')
@@ -282,7 +368,7 @@ export const useApp = create<State>((set, get) => ({
     if (busy) return
     set({ busy: true, error: '' })
     try {
-      const { id } = await api<{ id: string }>(
+      const { id } = await taskApi<{ id: string }>(
         project ? '/projects/' + project.id + '/operations' : '/projects',
         { ...op, request_id: crypto.randomUUID(), base_version: project?.version },
       )

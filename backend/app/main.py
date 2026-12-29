@@ -14,7 +14,7 @@ from typing import Literal
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field
-from sqlalchemy import func, select, text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from . import observations, storage
@@ -200,11 +200,35 @@ def create_app(config=None, *, start_worker=True):
 
     auth = Depends(user)
 
+    def verify_code(req: Request):
+        secret = config.demo_access_key
+        key = secret.get_secret_value().strip() if secret else ""
+        if not key:
+            raise HTTPException(503, "工作台尚未配置体验码，请联系管理员。")
+        scheme, _, token = req.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), key.encode()):
+            raise HTTPException(
+                401,
+                "体验码无效，请重新输入。",
+                headers={"WWW-Authenticate": 'Bearer realm="atoms-demo"'},
+            )
+
+    def task_user(req: Request, owner=auth):
+        verify_code(req)
+        return owner
+
+    task_auth = Depends(task_user)
+
     def project(db, pid, owner):
         p = db.get(Project, pid)
         if not p or p.owner != owner:
             raise HTTPException(404, "项目不存在或会话已过期。")
         return p
+
+    @app.post("/api/session")
+    def enter(req: Request, response: Response):
+        verify_code(req)
+        return session(req, response)
 
     @app.get("/api/session")
     def session(req: Request, response: Response):
@@ -224,8 +248,6 @@ def create_app(config=None, *, start_worker=True):
             hosted=config.hosted,
             official=bool(config.hosted and config.ai),
             database="PostgreSQL" if config.url.startswith("postgres") else "SQLite",
-            hourly=config.max_runs_per_hour,
-            daily=config.daily_budget,
         )
 
     @app.get("/api/preferences")
@@ -380,17 +402,6 @@ def create_app(config=None, *, start_worker=True):
                 raise HTTPException(409, "请求编号已使用。")
             return receipt(existing, op.request_id)
         now = time()
-        used = db.scalar(
-            select(func.count())
-            .select_from(Run)
-            .where(Run.owner == owner, Run.created > now - 3600)
-        )
-        if not op.supplement and used >= config.max_runs_per_hour:
-            raise HTTPException(429, "本小时测试次数已用完，请稍后重试。")
-        if config.hosted:
-            used = db.scalar(select(func.count()).select_from(Run).where(Run.created > now - 86400))
-            if not op.supplement and used >= config.daily_budget:
-                raise HTTPException(429, "今天的云端试用额度已满。")
         if pid:
             p = db.scalar(select(Project).filter_by(id=pid, owner=owner).with_for_update())
             if not p:
@@ -706,7 +717,7 @@ def create_app(config=None, *, start_worker=True):
 
     @app.post("/api/projects")
     @app.post("/api/projects/{pid}/operations")
-    def create(op: Operation, bg: BackgroundTasks, pid: str | None = None, owner=auth):
+    def create(op: Operation, bg: BackgroundTasks, pid: str | None = None, owner=task_auth):
         try:
             with sessions.begin() as db:
                 result = submit(db, owner, pid, op)
@@ -716,7 +727,7 @@ def create_app(config=None, *, start_worker=True):
         return result
 
     @app.post("/api/projects/{pid}/restore")
-    def restore(pid: str, body: Restore, bg: BackgroundTasks, owner=auth):
+    def restore(pid: str, body: Restore, bg: BackgroundTasks, owner=task_auth):
         return create(
             Operation(
                 **body.model_dump(),
@@ -729,7 +740,7 @@ def create_app(config=None, *, start_worker=True):
         )
 
     @app.post("/api/runs/{rid}/retry")
-    def retry_run(rid: str, body: Action, bg: BackgroundTasks, owner=auth):
+    def retry_run(rid: str, body: Action, bg: BackgroundTasks, owner=task_auth):
         with sessions.begin() as db:
             r = db.get(Run, rid)
             if not r or r.owner != owner:
@@ -753,7 +764,7 @@ def create_app(config=None, *, start_worker=True):
             return Response(content=base64.b64decode(image, validate=True), media_type="image/jpeg")
 
     @app.post("/api/runs/{rid}/input")
-    def run_input(rid: str, body: Reply, bg: BackgroundTasks, owner=auth):
+    def run_input(rid: str, body: Reply, bg: BackgroundTasks, owner=task_auth):
         with sessions.begin() as db:
             pid = db.scalar(select(Run.project_id).filter_by(id=rid, owner=owner))
             if not pid:

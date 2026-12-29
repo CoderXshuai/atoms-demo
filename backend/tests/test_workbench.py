@@ -18,7 +18,7 @@ from app.journal import Stale
 from app.main import create_app
 from app.runtime import BuildError, ExecutionError
 
-HEAD = {"X-Atoms-Client": "workbench"}
+HEAD = {"X-Atoms-Client": "workbench", "Authorization": "Bearer unit-demo"}
 
 
 @pytest.fixture()
@@ -26,6 +26,7 @@ def lab(tmp_path, monkeypatch):
     cfg = Settings(
         fullstack=False,  # Replays the original single-page format.
         _env_file=None,
+        demo_access_key=SecretStr("unit-demo"),
         data_dir=tmp_path,
         database_url="",
         openai_api_key=SecretStr("mock"),

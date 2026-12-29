@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     worker_url: str = ""
     vercel_cli: str = ""
     hosted: bool = bool(os.getenv("VERCEL"))
-    daily_budget: int = Field(default=20, ge=1, le=200)
+    demo_access_key: SecretStr | None = None
     database_url: str = ""
     openai_api_key: SecretStr | None = None
     openai_api_base: str = ""
@@ -36,7 +36,6 @@ class Settings(BaseSettings):
     sandbox_timeout: int = Field(default=1200, ge=120, le=2700)
     browser_channel: str = "msedge"
     secure_cookie: bool = bool(os.getenv("VERCEL"))
-    max_runs_per_hour: int = Field(default=12, ge=1, le=100)
     allow_ai: bool = True
     fullstack: bool = True
 

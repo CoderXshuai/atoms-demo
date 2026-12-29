@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './task-access'
 import { randomUUID } from 'node:crypto'
 test('full-stack order, data isolation, revision and recovery', async ({ page, request }, info) => {
   test.setTimeout(1000 * 1200)

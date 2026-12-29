@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './task-access'
 
 test('conversation, persistent bookshelf, scoped element edit, rules, restore and export', async ({
   page,

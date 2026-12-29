@@ -27,6 +27,7 @@ import {
 import {
   useApp,
   api,
+  taskApi,
   finalStates,
   statusText,
   type Detail,
@@ -35,7 +36,7 @@ import {
   type Run as Job,
   type Notice,
 } from './api'
-import { Logo, Composer, Modal } from './main'
+import { Logo, Composer, Modal, Guest } from './main'
 import { Preview } from './preview'
 import { currentStep, problem, Progress, progressNote } from './progress'
 const Viewer = lazy(() => import('./editor'))
@@ -48,7 +49,7 @@ function RunActions({ job, project }: { job: Job; project: Detail }) {
     setBusy(true)
     try {
       const path = '/runs/' + job.id + (approve === undefined ? '/retry' : '/input')
-      await api(path, {
+      await taskApi(path, {
         request_id: crypto.randomUUID(),
         base_version: project.version,
         approve,
@@ -831,6 +832,7 @@ export function Workspace({ p, info }: { p: Detail; info: () => void }) {
             <span>导出源码</span>
           </a>
         )}
+        <Guest />
       </header>
       <div className="switch">
         <button className={chat ? 'selected' : ''} onClick={() => toggle(true)}>

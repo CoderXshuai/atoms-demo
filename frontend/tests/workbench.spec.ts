@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './task-access'
 
 test('anonymous workbench, independent QA, source, editing and history', async ({
   page,

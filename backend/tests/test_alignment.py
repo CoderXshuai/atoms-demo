@@ -136,6 +136,22 @@ import './Panel'
     )
 
 
+def test_er_read_accepts_lines_and_excerpt_anchors_and_surfaces_failure_context():
+    from app.coding import frontend_hint, read_excerpt
+
+    source = "\n".join(["prelude"] * 140 + ["locate the button", "check amount"])
+    assert read_excerpt(source, "141") == "locate the button\ncheck amount"
+    assert read_excerpt(source, "  locate the button").startswith("匹配第 141 行")
+    with pytest.raises(ValueError, match="search"):
+        read_excerpt(source, "no such selector")
+    path = "frontend/src/Panel.test.tsx"
+    lines = "FAIL src/Panel.test.tsx > form\n❯ src/Panel.test.tsx:142:3"
+    for request, previous in (({"反馈": lines}, []), ({}, [dict(error=lines)])):
+        snippet = frontend_hint({path: source}, request, previous)["失败位置附近的源码"][path]
+        assert "check amount" in snippet and len(snippet) < 3601
+    assert not frontend_hint({path: source}, {"反馈": "not frontend"}, [])
+
+
 def test_retry_offers_failing_project_fixture_and_migrated_database_contract():
     from app.coding import backend_hint
 

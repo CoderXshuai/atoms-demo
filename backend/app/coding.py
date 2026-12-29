@@ -190,6 +190,21 @@ def independent(roles, request, commerce, review=False):
     return [{**t.model_dump(), "contains": True} for t in tests.cases]
 
 
+def read_excerpt(source, find):
+    """Keep line reads compatible, or anchor the excerpt at an exact source fragment."""
+    needle = (find or "").strip()
+    if not needle or re.fullmatch(r"[+-]?\d{1,9}", needle):
+        start = max(0, int(needle or 1) - 1)
+        return "\n".join(source.splitlines()[start : start + 180])[:9000]
+    position = source.find(needle)
+    if position < 0:
+        raise ValueError(
+            "文件中未找到这段原文。用 search 查找较短的关键词，或用 read 指定起始行号。"
+        )
+    line = source.count("\n", 0, position) + 1
+    return f"匹配第 {line} 行\n" + source[max(0, position - 2300) : position + 6600]
+
+
 def feedback(files, tool, old, windows):
     name = tool.path
     toolkit.allow("ER", tool.tool)
@@ -212,8 +227,7 @@ def feedback(files, tool, old, windows):
         raise ValueError("Invalid project path")
     source = files.get(name, "")
     if tool.tool == "read":
-        start = int(tool.find or 1) - 1
-        return "\n".join(source.splitlines()[max(0, start) :][:180])[:9000]
+        return read_excerpt(source, tool.find)
     if tool.tool == "diff":
         return "\n".join(difflib.unified_diff(old.get(name, "").splitlines(), source.splitlines()))[
             :4000
@@ -278,15 +292,38 @@ def missing_dom_dependency(files):
     return None
 
 
-def backend_hint(files, request, previous):
-    """Show ER the actual failing test setup, never the host environment."""
+def errors_for(request, previous):
     errors = [str(request.get("反馈", ""))]
     errors.extend(
         str(o.get("error", ""))
         for o in [*request.get("工具错误", []), *previous]
         if isinstance(o, dict)
     )
-    logs = "\n".join(errors)
+    return "\n".join(errors)
+
+
+def frontend_hint(files, request, previous):
+    """Include the affected test around the assertion, even when resuming a checkpoint."""
+    logs = errors_for(request, previous)
+    clips = {}
+    for match in re.finditer(
+        r"(?<![\w/])(src/[\w./-]+\.(?:tsx?|jsx?))(?::|\()(\d+)|(?<![\w/])(src/[\w./-]+\.(?:test|spec)\.tsx?)",
+        logs,
+    ):
+        path = "frontend/" + (match[1] or match[3])
+        if path not in files:
+            continue
+        start = max(0, int(match[2] or 1) - 26)
+        if path not in clips or match[2]:
+            clips[path] = "\n".join(files[path].splitlines()[start : start + 85])[:3600]
+        if len(clips) >= 3:
+            break
+    return {"失败位置附近的源码": clips} if clips else {}
+
+
+def backend_hint(files, request, previous):
+    """Show ER the actual failing test setup, never the host environment."""
+    logs = errors_for(request, previous)
     if not re.search(r"sqlite|no such table|tests/test_[\w]+\.py|alembic_version", logs, re.I):
         return {}
     tests = {}
@@ -379,6 +416,8 @@ def edit(roles, request, files, old, previous, check):
     dialogue = {
         "任务": request,
         **backend_hint(files, request, previous),
+        **frontend_hint(files, request, previous),
+        "只读接口签名": files.get("frontend/src/service.generated.ts", "")[-3000:],
         "可用工具": sorted(toolkit.register("ER", standalone)),
         "只读范例": {**toolkit.GUIDES, **{k: v[0] for k, v in CATALOG.items()}},
         "可核查的命令": toolkit.CHECKS,
@@ -437,7 +476,7 @@ def edit(roles, request, files, old, previous, check):
         "工程自检按 OpenAPI 自动生成只读 frontend/src/service.generated.ts 和 openapi.json，禁止自行写入。"
         "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"
         "作为唯一写代码的 ER。按模块使用工具，能一次完成就同批 write 多个文件并以 finish 结束。progress 写实际工程动作。"
-        "参数 path 是相对路径，find 指定 patch 唯一原文或 search 关键词或 read 起始行，value 为原始源代码或替换内容，未使用的参数填空字符串。"
+        "参数 path 是相对路径，find 指定 patch 唯一原文、search 关键词或 read 起始行号或原文片段，value 为原始源代码或替换内容，未使用的参数填空字符串。"
         "guide 只读查看范例，path 为范例名或范例名/相对路径。从头开发时可借鉴片段，不能安装业务模块。"
         "command 的 path 只允许可核查的命令标识，运行包含该项的完整检查。多处 patch 可与 write 按顺序混排，冲突时本批次一起回滚。"
         "迁移仅允许新增表、带默认值的新列、兼容的索引。不准修改旧字段、清理已有数据或移除约束。看过的迁移修订号不必反复读取。"

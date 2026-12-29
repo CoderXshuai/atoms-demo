@@ -34,6 +34,10 @@ class Settings(BaseSettings):
         default="gpt-6.3-astra" if os.getenv("VERCEL") else "",
         validation_alias=AliasChoices("ATOMS_LEADER_MODEL", "leader_model"),
     )
+    light_leader_model: str = Field(
+        default="gpt-6.2-sol" if os.getenv("VERCEL") else "",
+        validation_alias=AliasChoices("ATOMS_LIGHT_LEADER_MODEL", "light_leader_model"),
+    )
     engineer_model: str = Field(
         default="",
         validation_alias=AliasChoices("ATOMS_ENGINEER_MODEL", "engineer_model"),

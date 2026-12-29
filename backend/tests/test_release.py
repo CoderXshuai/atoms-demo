@@ -496,6 +496,7 @@ def test_role_model_selection_keeps_planning_and_qa_independent():
         router_model="quick",
         openai_model="base",
         leader_model="planner",
+        light_leader_model="base",
         engineer_model="builder",
         qa_model="checker",
     )
@@ -506,6 +507,8 @@ def test_role_model_selection_keeps_planning_and_qa_independent():
     assert meter.reserve(a, ProjectPlan, 200, edit)[0] == "base"
     assert meter.reserve(a, ProjectPlan, 200, {**edit, "上次计划错误": "missing"})[0] == "planner"
     assert meter.reserve(a, Advice, 200)[0] == "base"
+    cfg.light_leader_model = ""
+    assert meter.reserve(a, Advice, 200)[0] == "planner"
     assert meter.reserve(a, Batch, 200)[0] == "builder"
     assert meter.reserve(a, dict, 200)[0] == "checker"
     assert set(a.usage["roles"]) == {"Router", "Leader", "Engineer", "QA"}

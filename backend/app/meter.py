@@ -33,7 +33,7 @@ def totals(usages):
 
 
 def light_planning(contract, request):
-    """Keep routine reads and single, localized presentation edits on the base model."""
+    """Keep routine reads and single, localized presentation edits on a configured lighter model."""
     if contract.__name__ in {"Advice", "Answer"}:
         return True
     if contract.__name__ != "ProjectPlan" or not request:
@@ -54,8 +54,9 @@ def reserve(agent, contract, limit, request=None):
         or os.getenv("ATOMS_" + role.upper() + "_MODEL")
         or agent.config.openai_model
     )
-    if getattr(agent.config, "hosted", False) and light_planning(contract, request):
-        model = agent.config.openai_model
+    light_model = getattr(agent.config, "light_leader_model", None)
+    if light_model and light_planning(contract, request):
+        model = light_model
     with agent.lock:
         u = agent.usage
         if model in u.get("unavailableModels", ()):

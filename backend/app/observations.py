@@ -21,6 +21,66 @@ def no_write_rule(text):
     ) and not re.search(r"删除|移除|消失|清除|清空|隐藏|撤销|不再显示", text)
 
 
+def guard_submissions(cases, plan, goal):
+    """Complete a repeated submit/validation cycle in a draft, never a frozen suite."""
+    compiled, changes = [], []
+    criteria = plan.get("acceptance", [])
+    for case in cases:
+        steps = case.get("steps", [])
+        if not steps or steps[-1]["action"] not in ("fill", "select"):
+            compiled.append(case)
+            continue
+        final = steps[-1]
+        expected = (case["target"], case["expected"])
+        scoped = " ".join(criteria[i - 1] for i in case.get("rules", []) if 0 < i <= len(criteria))
+        if (
+            final["target"] == case["target"]
+            or not re.search(r"error|alert|invalid|validation", case["target"], re.I)
+            or not re.search(r"点击|提交|按下|click|submit", goal + scoped, re.I)
+            or re.search(
+                r"实时|即时|随输入|自动校验|失焦|无需点击|不用提交|onchange|onblur|as you type",
+                goal + scoped,
+                re.I,
+            )
+        ):
+            compiled.append(case)
+            continue
+        submits = []
+        for fill, trigger, check in zip(steps, steps[1:], steps[2:], strict=False):
+            if (
+                (fill["action"], fill["target"]) == (final["action"], final["target"])
+                and trigger["action"] == "click"
+                and check["action"] == "wait"
+                and (check["target"], check["value"]) == expected
+            ):
+                submits.append(trigger)
+        if (
+            submits
+            and steps[-2]["action"] == "wait"
+            and (steps[-2]["target"], steps[-2]["value"]) == expected
+        ):
+            controls = {s["target"] for s in steps if s["action"] == "click"}
+            if len(submits) < 2 or len(controls) != 1:
+                raise ValueError(
+                    f"「{case['title'][:50]}」最后一组输入缺少明确的触发操作。"
+                    "请拆成完整短用例，保留每项输入和预期，提交后再核对结果。"
+                )
+            # Only repeat the one control already used for this very same
+            # field and expectation. One extra action at most, before sealing.
+            completed = [*steps, dict(submits[-1])]
+            changes.append(
+                dict(
+                    title=case["title"],
+                    before=steps,
+                    after=completed,
+                    reasons=["末组输入沿用前两组相同的提交动作，再核对原定结果"],
+                )
+            )
+            case = {**case, "steps": completed}
+        compiled.append(case)
+    return compiled, changes
+
+
 def guard_rejections(cases, plan, goal):
     """Only during design. Resolve an impossible draft against explicit no-write criteria."""
     if not no_write_rule(goal):

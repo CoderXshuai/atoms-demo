@@ -710,6 +710,39 @@ def test_form_ready_waits_require_a_real_fill_and_keep_later_value_checks():
     assert qa.prepare(cases, dom * 2, "", plan) == (cases, [])
 
 
+def test_submit_guard_requires_the_same_field_control_and_error_before_freeze():
+    def cycle(v):
+        return [
+            step("fill", v, "name"),
+            step("click", "", "confirm"),
+            step("wait", "invalid", "feedback-error"),
+        ]
+
+    case = dict(
+        check(cycle("x") + cycle("y") + [step("fill", "z", "name")], "invalid"),
+        target="feedback-error",
+    )
+    suite = [case]
+    original = deepcopy(suite)
+    plan = {"acceptance": ["点击确认后显示输入错误"]}
+    completed, changes = qa.guard_submissions(suite, plan, "")
+    assert suite == original and changes[0]["before"] == case["steps"]
+    assert completed == [{**case, "steps": [*case["steps"], step("click", "", "confirm")]}]
+    assert qa.guard_submissions(completed, plan, "") == (completed, [])
+    for prompt in ("实时校验", "失焦时提示错误", "无需点击也要校验"):
+        assert qa.guard_submissions(suite, plan, prompt) == (suite, [])
+    for other in [
+        dict(case, expected="another error"),
+        dict(case, target="name"),
+        dict(case, steps=case["steps"][:-1] + [step("select", "z", "location")]),
+    ]:
+        assert qa.guard_submissions([other], plan, "") == ([other], [])
+    ambiguous = deepcopy(case)
+    ambiguous["steps"][1]["target"] = "other"
+    with pytest.raises(ValueError, match="触发操作"):
+        qa.guard_submissions([ambiguous], plan, "")
+
+
 def rejection_timing(button):
     return dict(
         check(
@@ -743,15 +776,37 @@ def test_real_browser_verifies_notice_then_unchanged_records_after_reload(tmp_pa
     from app.workspace import assemble
 
     cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
-    html = """<div id="root"><p data-test="data" id="rows">B</p>
+    # The opaque workbench frame cannot use sessionStorage. Exercise a real
+    # write through the preview bridge, observable only after a fresh render.
+    files = assemble([])
+    files["backend/app/api.py"] = """
+from fastapi import APIRouter, Request, Response
+router = APIRouter()
+
+@router.get("/records")
+def read(request: Request):
+    return {"rows": request.cookies.get("rows", "B")}
+
+@router.post("/records")
+def change(response: Response):
+    response.set_cookie("rows", "C", httponly=True)
+    return {"ok": True}
+"""
+    html = """<div id="root"><p data-test="data" id="rows"></p>
     <p data-test="form-error" id="msg"></p>
     <button data-test="good" onclick="msg.textContent='invalid input'">go</button>
     <button data-test="bad" onclick="msg.textContent='wrong'">bad</button>
-    <button data-test="mutate" onclick="msg.textContent='invalid input';sessionStorage.changed='1'">mutate</button>
-    <script>if (sessionStorage.changed) rows.textContent='C'</script></div>"""
+    <button data-test="mutate" onclick="change()">mutate</button>
+    <script>
+      fetch('/api/records').then(r=>r.json()).then(value=>rows.textContent=value.rows)
+      async function change(){
+        await fetch('/api/records',{method:'POST'})
+        msg.textContent='invalid input'
+      }
+    </script></div>"""
     cases = [rejection_timing(name) for name in ["good", "bad", "mutate"]]
     plan = {"requirements": [{"proof": "rejection"}]}
     prepared, _ = qa.prepare(cases, [], "", plan)
-    rows = execute(cfg, assemble([]), "qa", html=html, cases=prepared)["checks"]
+    rows = execute(cfg, files, "qa", html=html, cases=prepared)["checks"]
     assert [r["passed"] for r in rows] == [True, False, False], rows
     assert "发生了变化" in rows[-1]["actual"]

@@ -353,7 +353,7 @@ def run(data, api, command):
     restore = initial_state(command)
     for c in data["cases"]:
         kind = c.get("kind", "browser")
-        if kind == "browser":
+        if kind in ("browser", "preview"):
             ui.append(c)
             continue
         actual = ""
@@ -424,9 +424,7 @@ def run(data, api, command):
             )
         )
     if ui:
-        html = data["html"].replace(
-            "default-src 'none';", "default-src 'none';connect-src 'self';", 1
-        )
+        html = data["html"]
         # All generic scenarios start from the same migrated database.
         # The two reference role steps share one explicit commerce fixture.
         for group in [ui] if paired else [[c] for c in ui]:

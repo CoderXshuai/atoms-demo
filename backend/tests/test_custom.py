@@ -266,7 +266,9 @@ def test_transient_failure_and_duplicate_writes_have_evidence(tmp_path):
     results = execute(cfg, files, "qa", cases=tests, html=html)["checks"]
     assert [c["passed"] for c in results] == [True, True, False, True, True], results
     assert results[0]["observations"] and results[1]["observations"]
+    assert any("写请求 1 次" in s for s in results[0]["observations"])
     assert results[2]["category"] == "evidence"
     broken = html.replace("b.disabled=true", "")
     failed = execute(cfg, files, "qa", cases=[case], html=broken)["checks"][0]
     assert not failed["passed"] and "Duplicate writes" in failed["actual"]
+    assert any("写请求 2 次" in s for s in failed["observations"])

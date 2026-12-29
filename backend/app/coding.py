@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from . import toolkit
 from .agents import Intent
+from .engineering import turns
 from .engineering.context import prepare
 from .runtime import BuildError
 from .workspace import CATALOG, allowed, hash_of, recipe, signature, validate
@@ -458,7 +459,11 @@ def edit(roles, request, files, old, previous, check):
     observations = []
     # check and command both invoke the full build. Reuse only the last successful
     # Engineer check on identical source. Sealing and the independent QA still run afresh.
-    checked = next((o.get("checked") for o in reversed(previous or []) if o.get("checked")), None)
+    checked = (
+        request["_turn"].get("checked")
+        if "_turn" in request
+        else next((o.get("checked") for o in reversed(previous or []) if o.get("checked")), None)
+    )
     ready = False
     failed = False
     # Apply in order. A build is a deliberate checkpoint, never discard diagnostics.
@@ -538,7 +543,9 @@ def edit(roles, request, files, old, previous, check):
                 value = "Dependency and lock file updated"
             else:
                 value = feedback(files, tool, old, observations)
-            observations.append({"tool": tool.tool, "path": tool.path, "result": value})
+            row = {"tool": tool.tool, "path": tool.path, "result": value}
+            turns.stamp(row, files, tool.find)
+            observations.append(row)
         except (ValueError, KeyError, BuildError) as exc:
             if rollback is not None and tool.tool not in ("check", "command"):
                 files.clear()

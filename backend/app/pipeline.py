@@ -12,7 +12,7 @@ from . import observations as qa_signals
 from .agents import Agents
 from .artifacts import preview
 from .db import uid
-from .engineering import context
+from .engineering import context, turns
 from .engineering import design as visual
 from .runtime import BuildError, ExecutionError
 from .suite import contract
@@ -255,14 +255,15 @@ def perform(flow, parent):
         for _ in range(2):
             try:
                 new = coding.independent(roles, req, False, after)
+                new, submissions = qa_signals.guard_submissions(new, state["plan"], job["text"])
                 new, corrections = qa_signals.guard_rejections(new, state["plan"], job["text"])
                 new = acceptance.bind_browser_checks(new, surface if after else {})
                 acceptance.check_display_examples(
                     new, state["plan"], job["text"], surface.get("dom", []) if after else []
                 )
                 missing = acceptance.missing_rules(prior + extra + new, criteria)
-                if corrections:
-                    state.setdefault("_qa_draft_changes", []).extend(corrections)
+                if submissions or corrections:
+                    state.setdefault("_qa_draft_changes", []).extend(submissions + corrections)
                 extra.extend(new)
                 if linked:
                     missing = [
@@ -569,6 +570,8 @@ def perform(flow, parent):
                 return update("Engineer", "limit", "开发步骤达到上限，保留最新检查点。", "blocked")
             design = state.get("_design")
             observations = state.get("_observations", [])
+            memory = state.get("_turn", {})
+            before = turns.revisions(files)
             update(
                 "Engineer",
                 "task",
@@ -598,7 +601,7 @@ def perform(flow, parent):
                     ready, msg, observations = True, "完成商品、库存与订单模块装配。", []
                 elif roles:
                     ready, msg, observations = coding.edit(
-                        roles, request(), files, original, observations, build
+                        roles, {**request(), "_turn": memory}, files, original, observations, build
                     )
                 else:
                     return update("Engineer", "blocked", "返修需要可用的模型连接。", "blocked")
@@ -616,28 +619,26 @@ def perform(flow, parent):
                             "_qa_draft_changes": state.get("_qa_draft_changes", []),
                         },
                     )
-            progress = signature([signature(files), observations])
-            repeats = state.get("_noProgress", 0) + 1 if state.get("_progress") == progress else 0
-            if not ready and repeats >= 2:
-                return update(
-                    "Engineer",
-                    "no_progress",
-                    "三次工具执行没有新证据，保留检查点。",
-                    "blocked",
-                    dispatch=f"engineering-{attempt}-{step}",
-                    checkpoint=checkpoint(),
-                )
-            if update(
+            turn = turns.record(memory, before, files, observations)
+            blocked = False
+            if not ready and turn["handoff"]:
+                ready = True
+                msg = "修改已通过自检，结束重复查看，开始独立构建。"
+            elif not ready and turn["stalled"] >= 2:
+                blocked = True
+                msg = "连续两轮没有新修改或检查结果，已暂停并保存当前进度。"
+            elif not ready and (turn["stalled"] or turn["reviewed"]):
+                msg = "正在核对已有修改，避免重复查看相同内容。"
+            paused = update(
                 "Engineer",
-                "tools",
+                "no_progress" if blocked else "tools",
                 msg,
-                "checking" if ready else "developing",
+                "blocked" if blocked else "checking" if ready else "developing",
                 dispatch=f"engineering-{attempt}-{step}",
                 checkpoint=checkpoint(),
                 details={
                     "_step": step + 1,
-                    "_progress": progress,
-                    "_noProgress": repeats,
+                    "_turn": turn,
                     "toolHistory": (
                         state.get("toolHistory", [])
                         + [
@@ -645,6 +646,8 @@ def perform(flow, parent):
                                 "step": step + 1,
                                 "attempt": attempt,
                                 "stage": stage["id"] if stage else None,
+                                "repeated": turn["repeated"],
+                                "handoff": turn["handoff"],
                                 "actions": [
                                     {
                                         "tool": o.get("tool"),
@@ -658,11 +661,13 @@ def perform(flow, parent):
                         ]
                     )[-70:],
                     "_stage_step": state.get("_stage_step", step) + 1,
-                    "_observations": observations,
+                    "_observations": context.tool_results(
+                        list(turns.current_results(observations, files))
+                    ),
                     "_tool_errors": (
                         state.get("_tool_errors", []) + [o for o in observations if "error" in o]
                     )[-3:]
-                    if not ready
+                    if not ready and not turn["checked"]
                     else [],
                     "_visual": state.get("_visual", []),
                     "files": [
@@ -671,8 +676,9 @@ def perform(flow, parent):
                         if files.get(k) != original.get(k)
                     ],
                 },
-                next_phase="build" if ready else "code",
-            ):
+                next_phase=None if blocked else "build" if ready else "code",
+            )
+            if paused or blocked:
                 return
         elif phase == "replan":
             advice = roles.ask(
@@ -689,6 +695,9 @@ def perform(flow, parent):
                 details={
                     "_direction": {**state["_direction"], "approach": advice.answer},
                     "_replanned": True,
+                    "_turn": {},
+                    "_observations": [],
+                    "_tool_errors": [],
                 },
                 dispatch="replan",
                 next_phase="code",
@@ -718,7 +727,7 @@ def perform(flow, parent):
                         "blocked_path",
                         "重复自检失败，申请 Leader 调整实现路径。",
                         "replanning",
-                        details={"_error": str(exc), "_self": n},
+                        details={"_error": str(exc), "_self": n, "_turn": {}, "_observations": []},
                         next_phase="replan",
                     ):
                         return
@@ -737,7 +746,7 @@ def perform(flow, parent):
                     "self_repair",
                     f"工程自检失败，正在内部修复 {n}/2。",
                     "checking",
-                    details={"_error": str(exc), "_self": n},
+                    details={"_error": str(exc), "_self": n, "_turn": {}, "_observations": []},
                     next_phase="code",
                 ):
                     return
@@ -759,6 +768,7 @@ def perform(flow, parent):
                         "_surface": surface,
                         "_self": 0,
                         "_stage_step": 0,
+                        "_turn": {},
                         "_error": "",
                         "_observations": [],
                         "_tool_errors": [],
@@ -932,7 +942,7 @@ def perform(flow, parent):
                     update(
                         "QA",
                         "test_adjusted",
-                        f"根据页面实际布局修正了 {len(changes)} 项检查的操作方式。",
+                        f"冻结前核对并修正了 {len(changes)} 项检查的操作方式。",
                         details={"qaCorrections": changes},
                     )
                 current = unique(compiled + api_cases)
@@ -1164,7 +1174,16 @@ def perform(flow, parent):
                 "repairing",
                 repair=True,
                 dispatch="repair-" + str(flow.repairs + 1),
-                details={"_step": 0, "_stage_step": 0, "_self": 0, "_retry": 0, "_error": ""},
+                details={
+                    "_step": 0,
+                    "_stage_step": 0,
+                    "_self": 0,
+                    "_retry": 0,
+                    "_error": "",
+                    "_turn": {},
+                    "_observations": [],
+                    "_tool_errors": [],
+                },
                 next_phase="code",
             ):
                 return

@@ -1,5 +1,6 @@
 // Run inside a disposable Engineer or QA browser.
 import { inspectEntrances } from './integrity.mjs'
+import { mountPreview, checkEntrances, previewWrites } from './preview-qa.mjs'
 import { chromium } from 'playwright-core'
 import { readFileSync } from 'node:fs'
 const data = JSON.parse(readFileSync(0, 'utf8'))
@@ -114,7 +115,7 @@ async function warmCoverage(page) {
 }
 
 async function measureAppearance(page, options) {
-  const painted = options.warm ? await warmCoverage(page).catch(() => null) : 0
+  const painted = options.warm ? await warmCoverage(page.page()).catch(() => null) : 0
   if (painted == null) return { ok: false, uncertain: true, actual: '未能测量屏幕实际配色' }
   return readStyles(page, { ...options, painted })
 }
@@ -343,29 +344,30 @@ function compare(c, actual) {
 }
 try {
   for (const c of data.cases) {
-    const page = await browser.newPage({ viewport: { width: c.width || 1200, height: 830 } })
-    page.setDefaultTimeout(4000)
+    const host = await browser.newPage({ viewport: { width: c.width || 1200, height: 830 } })
+    let page = host
+    host.setDefaultTimeout(4000)
     const runtimeErrors = []
     const steps = [...(c.steps || [])]
     const observations = []
     let diagnostic
     const inFlight = new Set()
-    page.on('request', (req) => {
+    host.on('request', (req) => {
       if (new URL(req.url()).pathname.startsWith('/api/')) inFlight.add(req)
     })
-    page.on('requestfinished', (req) => inFlight.delete(req))
-    page.on('requestfailed', (req) => inFlight.delete(req))
+    host.on('requestfinished', (req) => inFlight.delete(req))
+    host.on('requestfailed', (req) => inFlight.delete(req))
     let pending = null
     let inspectButton = false
     let inspectingNavigation = false
     let matchingRequests = 0
     let faultObserved = false
-    page.on('pageerror', (e) => runtimeErrors.push(e.message.slice(0, 180)))
+    host.on('pageerror', (e) => runtimeErrors.push(e.message.slice(0, 180)))
     let actual = '',
       category = 'business',
       failed = false
     try {
-      await page.route('**/*', (route) => {
+      await host.route('**/*', (route) => {
         const url = new URL(route.request().url())
         if (url.origin !== 'http://127.0.0.1:8080') return route.abort()
         if (data.dist && /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(url.pathname)) {
@@ -374,12 +376,15 @@ try {
             body: data.dist[url.pathname.slice(1)],
           })
         }
-        if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
+        if (!data.smoke && url.pathname === '/p/qa' && route.request().isNavigationRequest() && route.request().frame() === host.mainFrame())
+          return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"></body></html>' })
+        if (data.smoke && url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
         if (/^\/__qa_fonts\/noto-sans-sc-[a-z0-9-]+\.woff2$/.test(url.pathname)) {
           const path = new URL('files/' + url.pathname.split('/').pop(), fonts)
-          return route.fulfill({ contentType: 'font/woff2', body: readFileSync(path) })
+          return route.fulfill({ contentType: 'font/woff2', headers: { 'access-control-allow-origin': '*' }, body: readFileSync(path) })
         }
-        if (!url.pathname.startsWith('/api/')) return route.abort()
+        if (!url.pathname.startsWith('/api/') || (!data.smoke && route.request().frame() !== host.mainFrame()))
+          return route.abort()
         const method = route.request().method()
         if (inspectingNavigation && !['GET','HEAD'].includes(method)) return route.abort()
         if (c.fault && method === c.fault.method && url.pathname === '/api/' + c.fault.path) {
@@ -397,6 +402,7 @@ try {
           hold.count++
           if (hold.count > 1) return route.abort()
           hold.request = route.request()
+          hold.started()
           return hold.gate.then(() => route.continue()).catch(() => {})
         }
         if (inspectButton && method !== 'GET') {
@@ -408,16 +414,16 @@ try {
             .fetch({ maxRedirects: 0 })
             .then(async (response) => {
               await new Promise((resolve) => setTimeout(resolve, 600))
-              if (!page.isClosed()) await route.fulfill({ response })
+              if (!host.isClosed()) await route.fulfill({ response })
             })
             .catch(() => {
-              if (!page.isClosed()) return route.abort()
+              if (!host.isClosed()) return route.abort()
             })
         }
         return route.continue()
       })
-      await page.goto('http://127.0.0.1:8080/')
       if (data.smoke) {
+        await page.goto('http://127.0.0.1:8080/')
         await page.waitForFunction(
           () => {
             const root = document.querySelector('#root')
@@ -433,6 +439,16 @@ try {
         const integrity = inspectingNavigation ? await inspectEntrances(page) : undefined
         if (runtimeErrors.length) throw Error(runtimeErrors[0])
         rows.push({ passed: true, dom, integrity })
+        continue
+      }
+      await host.goto('http://127.0.0.1:8080/p/qa')
+      page = await mountPreview(host, html)
+      observations.push('工作台预览 · 隔离画面 ' + (c.width || 1200) + 'px')
+      if (c.kind === 'preview') {
+        inspectingNavigation = true
+        await checkEntrances(page, observations)
+        if (runtimeErrors.length) throw Error(runtimeErrors[0])
+        rows.push({ title: c.title, passed: true, actual: 'ok', expected: c.expected, category: 'pass', observations })
         continue
       }
       const find = (t) => page.locator('[data-test="' + (data.bindings?.[t] || t) + '"]')
@@ -518,7 +534,7 @@ try {
         }
         if (s.action === 'reload') {
           if (c.observeBeforeReload && i === steps.length - 1) continue
-          await page.reload()
+          page = await mountPreview(host, html)
           if (removed.length) {
             // Do not accept a transient empty state before the page restores its data.
             const until = Date.now() + 4000
@@ -539,7 +555,9 @@ try {
           // For click -> pending label -> click, Playwright's normal auto-wait
           // can turn a disabled click into a new submission AFTER completion.
           // Hold the first write briefly and exercise the actual pending state.
+          const before = await previewWrites(page)
           const hold = { count: 0 }
+          const started = new Promise((resolve) => { hold.started = resolve })
           hold.gate = new Promise((resolve) => {
             hold.release = resolve
           })
@@ -551,25 +569,35 @@ try {
           try {
             await el.click()
             await el.filter({ hasText: steps[i + 1].value }).waitFor()
+            const first = await previewWrites(page)
+            if (first.pending > before.pending && !hold.request) {
+              await Promise.race([started, page.waitForTimeout(800)])
+              if (!hold.request) {
+                category = 'evidence'
+                throw Error('提交尚未到达验收服务，无法确认重复点击结果')
+              }
+            }
             if (!hold.request) {
               // A normal toggle has no pending write to exercise.
               pending = null
               hold.release()
-            }
+            } else clearTimeout(timer)
             if (pending && (await el.isDisabled())) {
               // A real pointer press on the disabled button must not queue up.
               const box = await el.boundingBox()
               if (!box) throw Error('Button unavailable during submission')
-              await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+              await host.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
             } else await el.click()
             if (pending && hold.request) {
-              clearTimeout(timer)
-              await page.waitForTimeout(110)
+              // Include callbacks queued for the next paint, then drain the bridge.
+              await page.evaluate(() => new Promise((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+              const writes = (await previewWrites(page)).started - before.started
               const method = hold.request.method()
               const path = new URL(hold.request.url()).pathname
-              observations.push(method + ' ' + path + ' · 连续点击 2 次，写请求 ' + hold.count + ' 次')
-              if (hold.count !== 1) throw Error('Duplicate writes during pending request')
-              const response = page.waitForResponse((r) => r.request() === hold.request)
+              observations.push(method + ' ' + path + ' · 连续点击 2 次，写请求 ' + writes + ' 次')
+              if (hold.count !== 1 || writes !== 1) throw Error('Duplicate writes during pending request')
+              const response = host.waitForResponse((r) => r.request() === hold.request)
               hold.release()
               await (await response).finished()
             }
@@ -753,7 +781,7 @@ try {
           range.selectNodeContents(target)
           const content = range.getBoundingClientRect()
           const box = content.width && content.width < rect.width ? content : rect
-          return { x: box.x + scrollX, y: box.y + scrollY, width: box.width, height: box.height }
+          return { x: box.x, y: box.y, width: box.width, height: box.height }
         })
         if (!region) throw Error('Missing screenshot target')
         const clip = {
@@ -762,7 +790,7 @@ try {
           width: Math.min(720, region.width + 235),
           height: Math.min(520, region.height + 190),
         }
-        const image = await page.screenshot({ clip, type: 'jpeg', quality: 55, timeout: 2500 })
+        const image = await host.screenshot({ clip, type: 'jpeg', quality: 55, timeout: 2500 })
         if (image.length > 130000) throw Error('Screenshot exceeds limit')
         c.evidence = image.toString('base64')
       }
@@ -770,6 +798,7 @@ try {
         category = 'evidence'
         throw Error('The required HTTP 503 simulation was not triggered')
       }
+      if (!page.url().startsWith('about:srcdoc')) throw Error('应用离开了工作台预览')
       if (runtimeErrors.length) throw Error('Page error: ' + runtimeErrors[0])
       if (
         compare(c, actual) &&
@@ -787,7 +816,7 @@ try {
         throw Error('Target is obscured or transparent')
       if (c.observeBeforeReload) {
         if (!preserved.length || steps.at(-1)?.action !== 'reload') throw Error('Invalid reload check')
-        await page.reload()
+        page = await mountPreview(host, html)
         await page.waitForLoadState('networkidle', { timeout: 4500 })
         await verifyPreserved()
         if (runtimeErrors.length) throw Error('Page error: ' + runtimeErrors[0])
@@ -796,9 +825,12 @@ try {
     } catch (e) {
       failed = true
       actual = e.message.split('\n').slice(0, 4).join(' ').slice(0, 240)
-      if (/Timeout|strict mode violation|locator\.selectOption/.test(actual)) category = 'locator'
+      if (!data.smoke && page !== host && !page.url().startsWith('about:srcdoc')) {
+        actual = '操作后应用离开了工作台预览'
+        category = 'business'
+      } else if (c.kind !== 'preview' && /Timeout|strict mode violation|locator\.selectOption/.test(actual)) category = 'locator'
     } finally {
-      await page.close()
+      await host.close()
     }
     const passed = !failed && compare(c, actual)
     rows.push({

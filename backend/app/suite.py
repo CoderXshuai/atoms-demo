@@ -6,6 +6,10 @@ import json
 def contract(files):
     modules = json.loads(files["project.json"])["modules"]
     cases = [dict(kind="health", title="FastAPI 与项目数据库", expected="ok")]
+    cases.extend(
+        dict(kind="preview", width=width, title=f"{device}预览与页内导航", expected="ok")
+        for width, device in ((1280, "桌面"), (390, "手机"))
+    )
     if "collection" in modules:
         cases.append(
             dict(kind="collection", title="新增、查询、更新、删除及数据库一致性", expected="ok")

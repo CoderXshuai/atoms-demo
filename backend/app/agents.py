@@ -53,11 +53,22 @@ class ProjectPlan(Plan):
 
 
 def clauses(text):
-    parts = [
-        s.strip()
-        for s in re.split(r"[，。；！？;\n]|,\s+|(?<=[!?])\s+|(?<=[^\d]\.)\s+", text)
-        if s.strip()
-    ]
+    # Display strings may contain separators. Only skip balanced literals, so
+    # an unmatched opening quote cannot swallow the rest of the requirements.
+    tokens = re.compile(
+        r'(?P<literal>「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|"[^"\n]*"|\x60[^\x60\n]*\x60)'
+        r"|[，。；！？;\n]|,\s+|(?<=[!?])\s+|(?<=[^\d]\.)\s+"
+    )
+    parts = []
+    start = 0
+    for match in tokens.finditer(text):
+        if match.lastgroup == "literal":
+            continue
+        if part := text[start : match.start()].strip():
+            parts.append(part)
+        start = match.end()
+    if part := text[start:].strip():
+        parts.append(part)
     # Bound the index, never truncate the incoming prompt.
     return parts[:31] + ([" ".join(parts[31:])] if len(parts) > 31 else [])
 
@@ -81,9 +92,10 @@ def link_requirements(plan, parts):
             if i not in linked:
                 raise ValueError(f"原文编号 {i} 不存在。")
             linked[i].append(rule)
+    omitted = [i for i, related in linked.items() if not related]
+    if omitted:
+        raise ValueError("遗漏原文第 " + "、".join(map(str, omitted)) + " 项。")
     for i, related in linked.items():
-        if not related:
-            raise ValueError(f"遗漏原文第 {i} 项。")
         # Compare numeric tokens, ignoring list markers and identifier prefixes.
         source = re.sub(r"^\s*\d{1,2}(?:[、)）]|\.(?!\d))\s*", "", parts[i - 1])
         pattern = r"(?<![a-zA-Z_#\d])-?\d+(?:\.\d+)?"
@@ -156,6 +168,9 @@ def browser_contract(request):
         return LinkedSuite, (
             "rules 仅填该用例动作和断言能实际验证的标准序号，从1开始。请覆盖全部可在页面操作验证的标准。"
             "静态标题不能证明交互或计算正确。对 action、calculation、rejection 要实际操作后核对结果。"
+            "在工作台内嵌预览中从用户可见入口开始。存在打开表单、切换视图等入口时先点击入口，再操作控件并断言结果。"
+            "每例最多15步，复杂流程拆成独立短用例。每组输入都要完成触发动作再断言，包括最后一组。"
+            "提交后校验不能以 fill 或 select 收尾。wait 的 value 必须是可见的非空预期，不能用空串等待控件。"
             "验证旧内容消失只需一次 watchRemoval，放在改变状态的操作之前。target 填已显示的控件，value 填此时可见的非空旧文案。"
             "执行器先等文案出现，后续 click、fill、select 或 reload 后在最终状态核对消失。不要在执行完删除或收起动作后才声明观察。"
             "验证刷新后不保留结果时，先执行产生结果的操作，watchRemoval 等待真实结果，然后 reload，最终断言重新加载的页面标题或可见初始状态。"
@@ -339,6 +354,7 @@ class Agents:
                 "layout 简述针对本项目的首屏主次、关键操作及手机重排。将用户明确指定的中文或英文色名转为对应六位十六进制色值，填入 background、foreground、accent。保留明确色值，未指定项填 null。"
                 "涉及重复提交、幂等或并发写入时，在 defaults 明确重复请求的状态码和数据副作用，遵守用户及稳定版约定。"
                 "requirements 与 acceptance 一一同序，sources 填关联的原文条目编号，每个编号至少出现一次，可合并上下文。"
+                "原文条目编号与验收标准序号相互独立。合并连续交互时，列全每个动作的来源编号和对应可见结果。"
                 "逐项核对原文编号：每个数值都要在关联该编号的 acceptance 正文中原样出现，仅出现在目标、控件、默认值或推导出的结果中无效。"
                 "验收标准写出操作与能区分对错的结果，逐字保留数值、单位、上下界、否定条件和指定文案。禁止以参考模块替代要求。"
                 "proof 选关键证据：静态显示 visible、操作 action、数值计算 calculation、持久化 persistence、拒绝 rejection、并发互斥 concurrency、接口字段 api、清除旧结果 disappearance。"
@@ -365,6 +381,10 @@ class Agents:
                 return plan
             except ValueError as exc:
                 payload["上次计划错误"] = str(exc)
+                used = {n for link in plan["requirements"] for n in link["sources"]}
+                payload["遗漏的原文条目"] = [
+                    (n, part) for n, part in enumerate(parts, 1) if n not in used
+                ]
                 payload["需修正的上次对应关系"] = {
                     "acceptance": plan["acceptance"],
                     "requirements": plan["requirements"],

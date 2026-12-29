@@ -1,5 +1,49 @@
 import { test, expect } from '@playwright/test'
 
+test('scrolls local links inside the preview and respects cancelled clicks', async ({ page }) => {
+  const pid = 'e'.repeat(32)
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/session')
+      return route.fulfill({ json: { hosted: false, cloud: false, ai: true, database: 'SQLite' } })
+    if (path === '/api/projects') return route.fulfill({ json: [] })
+    if (path === '/api/projects/' + pid)
+      return route.fulfill({
+        json: {
+          id: pid, title: '预览跳转', version: 1, versions: [], active: null, updated: 1,
+          runs: [{
+            id: pid, text: '检查跳转', ticket: pid, status: 'delivered', events: [],
+            created: 1, mode: 'build', repairs: 0, base_version: 0, result: { version: 1 },
+          }],
+        },
+      })
+    if (path.endsWith('/versions/1'))
+      return route.fulfill({
+        json: {
+          number: 1,
+          files: { 'project.json': '{}' },
+          html: `<html><head></head><body><main id="root">
+            <a href="#target" onclick="event.preventDefault()">取消</a>
+            <a href="/#target"><span>前往表单</span></a>
+            <div style="height:2400px"></div><h2 id="target">登记</h2>
+            <a href="#top">回页首</a></main></body></html>`,
+        },
+      })
+    return route.fulfill({ status: 404 })
+  })
+  await page.goto('/p/' + pid)
+  const preview = page.locator('iframe[title="应用预览"]')
+  const frame = preview.contentFrame()
+  await expect(preview).toHaveAttribute('sandbox', 'allow-scripts allow-forms')
+  await frame.getByText('取消').click()
+  await expect(frame.getByText('登记')).not.toBeInViewport()
+  await frame.getByText('前往表单').click()
+  await expect(frame.getByText('登记')).toBeInViewport()
+  await frame.getByText('回页首').click()
+  await expect(frame.getByText('前往表单')).toBeInViewport()
+  await expect(page).toHaveURL('/p/' + pid)
+})
+
 test('preserves in-progress input across an SSE version commit and rejects forged selection', async ({
   page,
 }) => {

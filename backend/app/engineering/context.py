@@ -4,7 +4,7 @@ import json
 
 from .. import toolkit
 from ..workspace import CATALOG, summary
-from . import design
+from . import design, turns
 
 
 # Keep a small index. Source is always the checked-out Git tree, not a chat summary.
@@ -66,10 +66,15 @@ def routing(ctx):
 def tool_results(previous, budget=13500):
     # Bound cumulative read/search output, while preserving errors and the latest explicit read.
     out = []
+    returned = set()
     for item in reversed(previous):
         row = dict(item)
         if row.get("tool") in {"read", "search", "diff", "guide"} and "result" in row:
             result = row["result"]
+            key = (row["tool"], row.get("path"), str(result), row.get("query"))
+            if key in returned:
+                continue
+            returned.add(key)
             size = len(str(result))
             if size > budget:
                 row["result"] = "已省略较早的长结果。需要时按路径和行号重新读取。"
@@ -82,6 +87,10 @@ def tool_results(previous, budget=13500):
 def prepare(request, files, old, previous, standalone):
     """Assemble one Engineer turn with a current, bounded source window plus on-demand tools."""
     direction = request.get("实施建议") or {}
+    memory = request.get("_turn") or {}
+    presented = memory.get("presented", {})
+    versions = turns.revisions(files)
+    delta = {k for k in versions.keys() | presented.keys() if versions.get(k) != presented.get(k)}
     failed = request.get("当前失败证据") or []
     selected = request.get("定位") or {}
     mode = (
@@ -112,6 +121,7 @@ def prepare(request, files, old, previous, standalone):
             "可参考的已实现模块",
             "约定",
             "原文片段",
+            "_turn",
         }
         and v is not None
     }
@@ -135,9 +145,17 @@ def prepare(request, files, old, previous, standalone):
         "可核查的命令": toolkit.CHECKS,
         "目录及版本": summary(files),
         "已完成修改": changes,
-        "上一次工具结果": tool_results(previous),
+        "上一次工具结果": tool_results(list(turns.current_results(previous, files))),
     }
-    if mode == "create":
+    if presented:
+        dialogue["最近几轮"] = memory["recent"]
+        clips = turns.recall(memory, files, versions, dialogue["上一次工具结果"])
+        if clips:
+            dialogue["此前读取的有效片段"] = clips
+        dialogue["本轮文件变动"] = sorted(delta)
+        dialogue["当前源码自检已通过"] = bool(memory.get("checked"))
+        dialogue["操作提示"] = turns.hint(memory)
+    if mode == "create" and not presented:
         dialogue["只读范例"] = {
             **toolkit.GUIDES,
             **({} if standalone else {k: v[0] for k, v in CATALOG.items()}),
@@ -150,11 +168,19 @@ def prepare(request, files, old, previous, standalone):
     read = {
         o["path"]
         for o in dialogue["上一次工具结果"]
-        if o.get("tool") == "read" and o.get("result") and not str(o["result"]).startswith("已省略")
+        if o.get("tool") == "read"
+        and o.get("result")
+        and not str(o["result"]).startswith(("已省略", "已被后续"))
     }
 
     def add(name, limit, offset=0):
-        if name in files and name not in source and name not in read and files[name]:
+        if (
+            name in delta
+            and name in files
+            and name not in source
+            and name not in read
+            and files[name]
+        ):
             source[name] = files[name][offset : offset + limit]
 
     if path and path in files and path.startswith("frontend/src/"):
@@ -190,6 +216,7 @@ def prepare(request, files, old, previous, standalone):
             k: v
             for k, v in files.items()
             if (not frontend_only or k.startswith("frontend/"))
+            and (k in delta or mode == "repair")
             and k not in read
             and (k not in source or len(v) > len(source[k]))
         }

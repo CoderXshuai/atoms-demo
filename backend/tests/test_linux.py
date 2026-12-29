@@ -301,3 +301,54 @@ def test_wait_distinguishes_incorrect_text_from_missing_targets(tmp_path):
     assert not any(r["passed"] for r in rows)
     assert [r["category"] for r in rows] == ["business", "business", "locator", "locator"]
     assert 'observed "15"' in rows[0]["actual"] and 'observed ""' in rows[1]["actual"]
+
+
+def test_real_preview_fragment_scroll_and_rejected_dead_interaction(tmp_path):
+    from app.suite import contract
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    files = assemble([])
+    cases = [row for row in contract(files) if row["kind"] == "preview"]
+    assert {row["width"] for row in cases} == {390, 1280}
+    html = """<!doctype html><html><head></head><body><main id="root">
+        <a href="#section%201"><span>Read</span></a>
+        <div style="height:2300px"></div>
+        <section id="section 1"><h1>Details</h1></section>
+        </main></body></html>"""
+    good = execute(cfg, files, "qa", html=html, cases=cases)["checks"]
+    assert all(r["passed"] and "Read" in r["observations"][-1] for r in good), good
+    # A handler that cancels navigation leaves a valid but unreachable target.
+    # Checking the DOM, or auto-scrolling to the assertion, would falsely pass.
+    dead = html.replace("<a href", '<a onclick="event.preventDefault()" href')
+    bad = execute(cfg, files, "qa", html=dead, cases=cases)["checks"]
+    assert all(
+        not r["passed"] and r["category"] == "business" and "Read" in r["actual"] for r in bad
+    )
+
+
+def test_preview_business_steps_use_opaque_frame_bridge_and_real_db(tmp_path):
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    files = assemble([])
+    html = """<html><head><meta http-equiv="Content-Security-Policy"
+          content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'"></head>
+      <body><main id="root"><button data-test="try">Try</button><p data-test="result">idle</p></main>
+      <script>
+        document.querySelector('button').onclick=async(e)=>{
+          const [a,b]=await Promise.all([fetch('/api/health'),fetch('/api/health')])
+          const info=[e.isTrusted,parent!==window,self.origin,location.href,a.status,(await b.json()).ok]
+          document.querySelector('p').textContent=info.join('|')
+        }
+      </script></body></html>"""
+    cases = [
+        dict(
+            title="isolated",
+            target="result",
+            width=390,
+            steps=[dict(action="click", target="try", value="")],
+            fault=dict(method="GET", path="health", occurrence=1),
+            expected="true|true|null|about:srcdoc|503|true",
+            contains=True,
+        )
+    ]
+    rows = execute(cfg, files, "qa", html=html, cases=cases)["checks"]
+    assert rows[0]["passed"], rows

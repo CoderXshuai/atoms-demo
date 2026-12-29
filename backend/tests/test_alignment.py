@@ -7,6 +7,19 @@ from app.agents import clauses, link_requirements
 from app.coding import choose_project
 
 
+def test_clauses_keep_quoted_copy_and_report_all_omissions():
+    assert clauses('标题「下雨了吗？」与“晴，转阴”，按钮"好！"。刷新后保留。') == [
+        "标题「下雨了吗？」与“晴，转阴”",
+        '按钮"好！"',
+        "刷新后保留",
+    ]
+    assert clauses("名称「未闭合，点击确认。刷新") == ["名称「未闭合", "点击确认", "刷新"]
+    parts = clauses("点击标签，切换面板，关闭上一个，刷新时还原")
+    plan = {"acceptance": ["点击标签切换面板"], "requirements": [{"sources": [1, 2]}]}
+    with pytest.raises(ValueError, match="3、4"):
+        link_requirements(plan, parts)
+
+
 def test_linking_cannot_drop_a_clause_or_change_a_decimal():
     raw = clauses("1. 上限 4.25，2. 负值拒绝。")
     plan = {"acceptance": ["上限 4.25"], "requirements": [{"sources": [1]}]}

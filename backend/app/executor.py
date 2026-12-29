@@ -80,6 +80,8 @@ def remote(config, payload, files, timeout, retain):
                     "browser.mjs",
                     "style.mjs",
                     "integrity.mjs",
+                    "preview-document.mjs",
+                    "preview-qa.mjs",
                 ):
                     fixed["checks/" + name] = (CHECKS / name).read_text(encoding="utf8")
                 for name in ("box.py", "probe.py", "qa_script.py", "contract.py"):
@@ -191,6 +193,8 @@ def execute(config, files, action, *, cloud=False, retain=None, **kwargs):
                     "contract.py",
                     "browser.mjs",
                     "integrity.mjs",
+                    "preview-document.mjs",
+                    "preview-qa.mjs",
                 )
             }
         ),

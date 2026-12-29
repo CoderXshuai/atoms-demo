@@ -28,14 +28,14 @@ class Settings(BaseSettings):
     database_url: str = ""
     openai_api_key: SecretStr | None = None
     openai_api_base: str = ""
-    openai_model: str = "gpt-6.1-sol" if os.getenv("VERCEL") else ""
+    openai_model: str = "gpt-6.2-sol" if os.getenv("VERCEL") else ""
     router_model: str = "gpt-6-luna" if os.getenv("VERCEL") else ""
     leader_model: str = Field(
         default="gpt-6.3-astra" if os.getenv("VERCEL") else "",
         validation_alias=AliasChoices("ATOMS_LEADER_MODEL", "leader_model"),
     )
     light_leader_model: str = Field(
-        default="gpt-6.1-sol" if os.getenv("VERCEL") else "",
+        default="gpt-6.2-sol" if os.getenv("VERCEL") else "",
         validation_alias=AliasChoices("ATOMS_LIGHT_LEADER_MODEL", "light_leader_model"),
     )
     engineer_model: str = Field(

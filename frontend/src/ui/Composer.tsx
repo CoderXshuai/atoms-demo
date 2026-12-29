@@ -1,0 +1,214 @@
+import { useState, useEffect, useRef } from 'react'
+import {
+  ArrowUp,
+  BookOpen,
+  LayoutGrid,
+  PanelsTopLeft,
+  SunMedium,
+  ChevronDown,
+  Square,
+  X,
+  Check,
+  LoaderCircle,
+  WandSparkles,
+  ListChecks,
+  MousePointer2,
+} from 'lucide-react'
+import { useApp, type Mode, type Target } from '../api'
+
+const examples = [
+  {
+    icon: BookOpen,
+    name: '阅读清单',
+    text: '做一个有留白的中文阅读清单，可以添加书名、切换已读和未读、删除书籍，刷新后保留数据。',
+  },
+  {
+    icon: LayoutGrid,
+    name: '项目看板',
+    text: '做一个轻量项目看板，包含待办、进行中和已完成三栏。支持新增、移动和删除卡片，刷新后保存。',
+  },
+  {
+    icon: PanelsTopLeft,
+    name: '作品集网站',
+    text: '制作一个极简摄影师作品集首页，用 SVG 绘制抽象系列作品，分类切换，可点开看详情。',
+  },
+  {
+    icon: SunMedium,
+    name: '习惯打卡',
+    text: '做一个清新的习惯打卡页面，支持新增习惯、今日打卡和取消，显示今日完成数，刷新后保留。',
+  },
+]
+
+type Props = {
+  selection?: Target | null
+  clear?: () => void
+  initial?: string
+  active?: string | null
+  rules?: string
+  after?: () => void
+}
+export function Composer({ selection, clear, active, initial, rules, after }: Props) {
+  const { submit, busy, stop, project, settings } = useApp()
+  const [value, setValue] = useState(initial || '')
+  const [mode, setMode] = useState<Mode>('build')
+  const [options, show] = useState(false)
+  const [amend, setAmend] = useState(false)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (selection) ref.current?.focus()
+  }, [selection])
+  const suggestion = useRef<{ text: string; draft: string } | null>(null)
+  useEffect(() => {
+    const previous = suggestion.current
+    const current = ref.current?.value || ''
+    if (initial) {
+      suggestion.current = {
+        text: initial,
+        draft: current === previous?.text ? previous.draft : current === initial ? '' : current,
+      }
+      setValue(initial)
+      ref.current?.focus()
+    } else if (previous) {
+      if (current === previous.text) setValue(previous.draft)
+      suggestion.current = null
+    }
+  }, [initial])
+  async function send() {
+    if (!settings || !value.trim() || busy) return
+    if (
+      selection &&
+      (selection.count || 0) > 1 &&
+      !confirm('这处源码由 ' + selection.count + ' 个实例共享，确认修改全部实例？')
+    )
+      return
+    try {
+      await submit({
+        text: value.trim(),
+        mode,
+        amend: !!active && amend,
+        supplement: project?.runs.at(-1)?.status === 'clarify' && mode === 'build' && !active,
+        selection: selection ? { ...selection, all_instances: (selection.count || 0) > 1 } : undefined,
+        rules,
+        static:
+          !!selection &&
+          ((value === initial && !!(selection.color || selection.font_size || selection.replacement)) ||
+            (/颜色|背景|字号|字体|文案|改成|边距/.test(value) &&
+              !/(逻辑|点击|功能|交互|保存|计算|操作)/.test(value))),
+      })
+      const previous = suggestion.current
+      suggestion.current = null
+      setValue(previous?.text === value ? previous.draft : '')
+      setAmend(false)
+      clear?.()
+      after?.()
+    } catch {
+      ref.current?.focus()
+    }
+  }
+  return (
+    <>
+      <div className={'composer ' + (project ? 'small' : 'large')}>
+        {selection && (
+          <div className="pill">
+            <MousePointer2 />
+            {selection.label || selection.target}
+            {(selection.count || 0) > 1 && ' · 共享 ' + selection.count + ' 处'}
+            <button onClick={clear} title="移除选中元素">
+              <X />
+            </button>
+          </div>
+        )}
+        {rules !== undefined && <div className="pill">本轮将应用新项目规则</div>}
+        <textarea
+          ref={ref}
+          maxLength={3200}
+          autoFocus={!project}
+          aria-label="需求描述"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey) {
+              e.preventDefault()
+              void send()
+            }
+          }}
+          placeholder={
+            project
+              ? selection
+                ? '希望如何修改这个元素？'
+                : '继续描述想要的修改…'
+              : '描述你的想法，例如，做一个能追踪阅读进度的书架…'
+          }
+        />
+        <div className="composer-actions">
+          <div className="relative">
+            <button className="mode" onClick={() => show(!options)} aria-expanded={options}>
+              {mode === 'plan' ? <ListChecks /> : <WandSparkles />}
+              {mode === 'plan' ? '仅规划' : '自动开发'}
+              <ChevronDown />
+            </button>
+            {options && (
+              <>
+                <div className="catch" onClick={() => show(false)} />
+                <div className="popover">
+                  {(['build', 'plan'] as const).map((m, i) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setMode(m)
+                        show(false)
+                      }}
+                    >
+                      {i ? '仅规划' : '自动开发'}
+                      {mode === m && <Check />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+          <div className="grow" />
+          {active && (
+            <>
+              <button className="amend" title="切换排队或修订当前任务" onClick={() => setAmend(!amend)}>
+                {amend ? '修订当前' : '排队'}
+              </button>
+              <button
+                className="stop"
+                onClick={() => void stop(active)}
+                aria-label="停止当前任务"
+                title="停止当前任务"
+              >
+                <Square fill="currentColor" />
+              </button>
+            </>
+          )}
+          <button
+            aria-label="发送需求"
+            className="send"
+            disabled={!settings || !value.trim() || busy}
+            onClick={() => void send()}
+          >
+            {busy ? <LoaderCircle className="spin" /> : <ArrowUp />}
+          </button>
+        </div>
+      </div>
+      {!project && (
+        <div className="suggestions">
+          {examples.map(({ name, text, icon: Icon }) => (
+            <button
+              key={name}
+              onClick={() => {
+                setValue(text)
+                ref.current?.focus()
+              }}
+            >
+              <Icon />
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}

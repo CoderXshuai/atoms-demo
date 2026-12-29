@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Clock3, CircleAlert, LoaderCircle } from 'lucide-react'
-import { finalStates, statusText, type Run } from './api'
+import { finalStates, statusText, type Run } from '../api'
 
 const phases: Record<string, string> = {
   accepted: '已收到需求，正在准备',
@@ -119,6 +119,8 @@ function activity(run: Run) {
     return (failed ? '上次有 ' + failed + ' 项检查未通过。' : '') + '修复后会重新检查所有项目。'
   }
   if (kind === 'self_repair') return '试运行时发现了问题，我在处理，之后会再试一次。'
+  const layout = plan?.design?.layout
+  if (['plan', 'workspace', 'design'].includes(kind ?? '') && plain(layout)) return '页面安排 · ' + layout
   if (kind === 'plan' && plan?.acceptance.length)
     return '我列出了 ' + plan.acceptance.length + ' 项需要检查的内容，做好后会逐项核对。'
   const stage = plan?.work?.stages[run.result.stages?.length ?? 0]

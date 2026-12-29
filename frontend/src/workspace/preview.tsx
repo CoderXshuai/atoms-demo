@@ -1,6 +1,6 @@
 import { useRef, useEffect, useMemo, useState } from 'react'
 import { Maximize2, Minimize2, Monitor, MousePointer2, RefreshCw, Smartphone, X, Check } from 'lucide-react'
-import { api, useApp, type Target, type Snapshot } from './api'
+import { api, useApp, type Target, type Snapshot } from '../api'
 
 // This script observes the preview. It cannot call platform commands or receive credentials.
 const bridge = String.raw`<script>

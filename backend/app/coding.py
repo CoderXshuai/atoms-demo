@@ -1,5 +1,6 @@
 """Role-specific structured tool calls. No command text, credentials or host paths."""
 
+import ast
 import difflib
 import json
 import re
@@ -13,6 +14,9 @@ from .runtime import BuildError
 from .workspace import CATALOG, allowed, hash_of, recipe, signature, summary, validate
 
 TEST_ENVIRONMENT = (
+    "平台先迁移 PostgreSQL，再给 pytest 单独的已迁移数据库副本。直接 from app.main import app，使用 with TestClient(app) as client。"
+    "通过 app.db.Session.begin() 清理测试数据或验证落库。复用现成的 transaction，不要另建 SQLite、覆盖数据库连接、手工建表或替换数据库依赖。"
+    "每个用例独立安排数据，不假设前一用例留下空表。Alembic 的 revision 值最多 32 个字符，文件名可更长。"
     "Vitest 默认使用 Node，没有 window 或 document。纯逻辑测试使用默认环境。声明类型或修改应用不能提供 DOM。"
     "含 Hook 的组件禁止当作普通函数调用。静态结构测试使用 react-dom/server 的 renderToStaticMarkup。"
     "交互测试需要 DOM 时先检查前端依赖，缺少 jsdom 就用 npm 工具添加，"
@@ -274,6 +278,65 @@ def missing_dom_dependency(files):
     return None
 
 
+def backend_hint(files, request, previous):
+    """Show ER the actual failing test setup, never the host environment."""
+    errors = [str(request.get("反馈", ""))]
+    errors.extend(
+        str(o.get("error", ""))
+        for o in [*request.get("工具错误", []), *previous]
+        if isinstance(o, dict)
+    )
+    logs = "\n".join(errors)
+    if not re.search(r"sqlite|no such table|tests/test_[\w]+\.py|alembic_version", logs, re.I):
+        return {}
+    tests = {}
+    for path, text in files.items():
+        if (
+            path.startswith("backend/tests/")
+            and path.endswith(".py")
+            and (path[8:] in logs or "sqlite" in text.lower() or path.endswith("/conftest.py"))
+        ):
+            tests[path] = text[:3500]
+            if len(tests) == 3:
+                break
+    return {
+        "已迁移的测试数据库": "pytest 已接入隔离 PostgreSQL。用 TestClient(app) 和 app.db.Session 访问同一副本。修复测试连接，保留全部业务断言，禁止跳过。"
+        + (
+            "SQLite 内存连接之间不共享表，请移除测试中的 SQLite 工厂和覆盖，直接复用模板。"
+            if "sqlite" in logs.lower()
+            else ""
+        ),
+        "当前测试文件": tests,
+    }
+
+
+def long_revision(files, old):
+    for path, text in files.items():
+        if (
+            path in old
+            or not path.startswith("backend/migrations/versions/")
+            or not path.endswith(".py")
+        ):
+            continue
+        try:
+            statements = ast.parse(text).body
+        except SyntaxError:
+            continue  # Keep the compiler's precise syntax diagnostic.
+        for node in statements:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(x, ast.Name) and x.id == "revision" for x in targets):
+                value = node.value
+                if (
+                    isinstance(value, ast.Constant)
+                    and isinstance(value.value, str)
+                    and len(value.value) > 32
+                ):
+                    return path
+    return None
+
+
 def edit(roles, request, files, old, previous, check):
     direction = request.get("实施建议") or {}
     standalone = (
@@ -296,6 +359,7 @@ def edit(roles, request, files, old, previous, check):
     )
     dialogue = {
         "任务": request,
+        **backend_hint(files, request, previous),
         "可用工具": sorted(toolkit.register("ER", standalone)),
         "只读范例": {**toolkit.GUIDES, **{k: v[0] for k, v in CATALOG.items()}},
         "可核查的命令": toolkit.CHECKS,
@@ -365,6 +429,7 @@ def edit(roles, request, files, old, previous, check):
         "已经给出的文件内容不需要再次读取。不要反复读相同文件。用 write/patch 落地未完成代码，无法修改只读文件时在自己的组件中适配。"
         "前端 React19，frontend/src/App.tsx 默认导出 App，styles.css，lucide-react，本地 state，严格 TS。遵守计划的 data-test 与可见文案，测试交互用真实按钮。"
         "业务数据用 ./http 的 api，禁止 localStorage 和外网。后端 backend/app/api.py 的 router 前缀已为 /api，SQLAlchemy Base 与 transaction 从 .db 导入。"
+        "所有业务路由使用有名称的子路径（如 /items）。/api/ 仅为前缀，不能把 GET 或 POST 直接定义在 /api/ 根路径，前端与测试保持相同路径。"
         "接口用 Depends(transaction,scope='function') 在发送响应前提交，不能在客户端成功后才提交事务。新表在 backend/app/models.py 注册并在 backend/migrations/versions 下增加 Alembic 脚本。禁止直接执行 shell。"
         + TEST_ENVIRONMENT
         + guide,
@@ -383,6 +448,19 @@ def edit(roles, request, files, old, previous, check):
             toolkit.allow("ER", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
+            if (
+                not failed
+                and tool.tool in ("finish", "check", "command")
+                and (path := long_revision(files, old))
+            ):
+                observations.append(
+                    dict(
+                        tool=tool.tool,
+                        path=path,
+                        error="Alembic revision 超过 32 个字符。缩短新迁移的标识并同步引用该值的 down_revision，保留迁移内容。",
+                    )
+                )
+                failed = True
             if (
                 not failed
                 and tool.tool in ("finish", "check", "command")

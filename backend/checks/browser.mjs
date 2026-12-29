@@ -76,7 +76,49 @@ const readRecords = (el, countOnly = false) =>
   }, countOnly)
 
 const compact = (v) => v.replace(/\s+/g, '')
-const measureAppearance = (page, options) => page.evaluate((rules) => {
+// Measure what is painted, including gradients, alpha blending and overlays.
+// Decode only the current viewport in a blank, isolated verifier page. Nothing
+// is sent to a model or saved. Sample flat patches to exclude small text.
+async function warmCoverage(page) {
+  const bytes = await page.screenshot({ type: 'png', timeout: 4000 })
+  const sampler = await browser.newPage()
+  try {
+    return await sampler.evaluate(async (image) => {
+      const frame = new Image()
+      frame.src = 'data:image/png;base64,' + image
+      await frame.decode()
+      const canvas = document.createElement('canvas')
+      const w = (canvas.width = frame.width)
+      const h = (canvas.height = frame.height)
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(frame, 0, 0)
+      const pixels = ctx.getImageData(0, 0, w, h).data
+      const warm = (x, y) => {
+        const i = (y * w + x) * 4
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
+        return r > b + 6 && r >= g && g >= b
+      }
+      let count = 0, total = 0
+      for (let y = 4; y < h - 4; y += 8) {
+        for (let x = 4; x < w - 4; x += 8) {
+          total++
+          if (warm(x, y) && warm(x - 3, y - 3) && warm(x + 3, y + 3)) count++
+        }
+      }
+      return count / total
+    }, bytes.toString('base64'))
+  } finally {
+    await sampler.close()
+  }
+}
+
+async function measureAppearance(page, options) {
+  const painted = options.warm ? await warmCoverage(page).catch(() => null) : 0
+  if (painted == null) return { ok: false, uncertain: true, actual: '未能测量屏幕实际配色' }
+  return readStyles(page, { ...options, painted })
+}
+
+const readStyles = (page, options) => page.evaluate((rules) => {
   const rgb = (s) => /^rgba?\(/.test(s) ? s.match(/[\d.]+/g).map(Number) : []
   const warm = ([r,g,b,a = 1]) => a > 0.8 && r > b + 6 && r >= g && g >= b
   const luminance = (c) => c.slice(0, 3).reduce((sum, channel, i) => {
@@ -98,15 +140,12 @@ const measureAppearance = (page, options) => page.evaluate((rules) => {
   const details = []
   let ok = true
   if (rules.warm) {
-    const blocks = [document.body, ...document.querySelectorAll('main,section,header,article,#root')]
     const heads = [...document.querySelectorAll('h1,h2,h3,button,a')].filter(visible)
-    const base = blocks.filter(visible).some((n) => {
-      const r = n.getBoundingClientRect()
-      return r.width * r.height >= innerWidth * innerHeight / 10 && warm(rgb(getComputedStyle(n).backgroundColor))
-    })
+    const base = rules.painted >= 0.1
     const accent = heads.some((n) => warm(rgb(getComputedStyle(n).color)) || warm(rgb(getComputedStyle(n).backgroundColor)))
     ok = ok && (base || (rules.warm !== 'background' && accent))
-    details.push('暖色背景' + (base ? '已检测' : '未检测'), '暖色强调' + (accent ? '已检测' : '未检测'))
+    details.push('暖色背景' + (base ? '已检测' : '未检测'), '暖色区域占屏幕 ' + (rules.painted * 100).toFixed(1) + '%',
+      '暖色强调' + (accent ? '已检测' : '未检测'))
   }
   if (rules.contrast || 'readable' in rules) {
     if (!samples.length) return { ok: false, uncertain: true, actual: '未找到可测量的正文' }

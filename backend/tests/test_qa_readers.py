@@ -189,6 +189,41 @@ def test_browser_assigns_rows_only_to_nearest_control(tmp_path):
     assert rows == {"titles": "volume", "prices": "tr"}
 
 
+def test_browser_checks_painted_background_not_covered_css_or_accent(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<style>
+    body{background:#ffe6cf;margin:0}
+    main{min-height:100vh;background:radial-gradient(#ffe6cf,#f6c79b 42%,#e4a36b)}
+    h1{margin:0;color:#b26330}
+    @media(max-width:600px){main{background:linear-gradient(#cfe6ff,#88aaee)}}
+    @media(max-width:430px){main{background:white}}
+    </style><main><h1>Example</h1></main>"""
+    cases = [
+        dict(
+            title=str(w),
+            width=w,
+            selector="body",
+            target="page",
+            expected="warm",
+            contains=True,
+            steps=[],
+            appearance={"warm": "background"},
+        )
+        for w in (1280, 540, 390)
+    ]
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, False], rows
+    assert all("暖色区域占屏幕" in r["actual"] for r in rows)
+
+
 def test_response_id_must_match_value_and_type_and_cannot_prove_calculation():
     from checks.probe import scenario
 

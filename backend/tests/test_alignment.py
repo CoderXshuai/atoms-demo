@@ -136,6 +136,31 @@ import './Panel'
     )
 
 
+def test_retry_offers_failing_project_fixture_and_migrated_database_contract():
+    from app.coding import backend_hint
+
+    path = "backend/tests/test_store.py"
+    files = {path: "engine = create_engine('sqlite://')", "backend/tests/test_other.py": "other"}
+    assert not backend_hint(files, {"反馈": "frontend tests failed"}, [])
+    error = "sqlite3.OperationalError: no such table: products"
+    for request, previous in (({"反馈": error}, []), ({}, [{"error": error}])):
+        hint = backend_hint(files, request, previous)
+        assert hint["当前测试文件"] == {path: files[path]}
+        assert "PostgreSQL" in hint["已迁移的测试数据库"]
+        assert "TestClient(app)" in hint["已迁移的测试数据库"]
+
+
+def test_preflight_limits_only_new_literal_migration_revisions():
+    from app.coding import long_revision
+
+    key = "backend/migrations/versions/0001_add_a_very_long_descriptive_migration_name.py"
+    long = {key: 'revision: str = "' + "a" * 33 + '"'}
+    assert long_revision(long, {}) == key
+    assert long_revision(long, long) is None
+    assert long_revision({key: 'revision = "' + "b" * 32 + '"'}, {}) is None
+    assert long_revision({key: '# revision = "' + "b" * 40 + '"'}, {}) is None
+
+
 def test_cloud_queue_respects_deployment_across_checkpoints_and_recovery(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -1,6 +1,8 @@
 """QA may correct locators and evaluate a restricted screenshot. Expectations stay frozen."""
 
+import json
 import re
+from collections import defaultdict
 from itertools import combinations
 
 from pydantic import BaseModel, Field
@@ -69,17 +71,49 @@ def display_reader(text, target, proofs, goal, actions):
         ):
             return "headings"
     if (
-        "rejection" in proofs
-        and "click" in actions
-        and text.casefold() in {"error", "错误", "错误提示", "nonempty"}
+        "click" in actions
         and re.search(r"(?:error|alert|invalid|validation)", target, re.I)
+        and generic_validation(text, proofs, goal)
+    ):
+        return "validation"
+    return None
+
+
+def generic_validation(text, proofs, goal):
+    return (
+        "rejection" in proofs
+        and text.casefold() not in goal.casefold()
+        and text.casefold() in {"error", "错误", "错误提示", "nonempty"}
         and re.search(r"提示错误|错误提示|报错|显示错误|提示.*(?:无效|非法)", goal)
         and not re.search(
             r"(?:提示|报错|错误|文案)[^，。；\n]{0,10}[「“‘\"'：:]|逐字|原样|精确", goal
         )
+    )
+
+
+def row_units(cases, goal, plan):
+    """Only recognize units bound to numbers in the brief or its acceptance rules."""
+    if not plan or re.search(r"纯数字|不带单位|无单位|不要单位|不得.*单位|逐字|原样", goal):
+        return {}
+    text = "\n".join([goal, *plan.get("acceptance", [])])
+    units = defaultdict(set)
+    for value, unit in re.findall(
+        r"(?<![\d.-])(-?\d+(?:\.\d+)?)\s*(千克|公斤|毫克|克|元|角|分|米|公里|件|个|本|箱|份|人|天|小时|分钟|秒|kg|g|ml|km|%)",
+        text,
     ):
-        return "validation"
-    return None
+        units[value].add(unit)
+    # New boundary examples typed into the same field inherit its unique unit.
+    inputs = defaultdict(set)
+    for case in cases:
+        for step in case.get("steps", []):
+            if step["action"] == "fill" and re.fullmatch(r"-?\d+(?:\.\d+)?", step["value"]):
+                inputs[step["target"]].add(step["value"])
+    for values in inputs.values():
+        known = {unit for value in values for unit in units.get(value, ())}
+        if len(known) == 1:
+            for value in values:
+                units[value].update(known)
+    return {key: next(iter(values)) for key, values in units.items() if len(values) == 1}
 
 
 def prepare(cases, controls, goal, plan=None):
@@ -88,6 +122,7 @@ def prepare(cases, controls, goal, plan=None):
     for item in controls:
         if sum(c["test"] == item["test"] for c in controls) > 1:
             known.pop(item["test"], None)
+    units = row_units(cases, goal, plan)
     compiled, changes = [], []
     for case in cases:
         steps = list(case.get("steps", []))
@@ -96,6 +131,25 @@ def prepare(cases, controls, goal, plan=None):
             continue
         original = list(steps)
         reasons = []
+        specs = [
+            case["expected"],
+            *(
+                s["value"]
+                for s in steps
+                if s["action"] in ("wait", "watchUnchanged", "watchRemoval")
+            ),
+        ]
+        labels = {
+            v: units[v]
+            for spec in specs
+            if spec.startswith("ROWS:")
+            for row in json.loads(spec[5:])
+            for v in row
+            if v in units
+        }
+        if labels:
+            case = {**case, "rowUnits": labels}
+            reasons.append("逐行核对完整数值与精度，仅识别需求已约定的单位")
         links = (plan or {}).get("requirements", [])
         proofs = {links[r - 1]["proof"] for r in case.get("rules", []) if 0 < r <= len(links)}
         actions = set()
@@ -123,7 +177,12 @@ def prepare(cases, controls, goal, plan=None):
             node = known.get(target, {})
             following = steps[i + 1] if i + 1 < len(steps) else {}
             if (
-                following == {**step, "action": "fill"}
+                following.get("action") == "fill"
+                and following["target"] == target
+                and (
+                    following["value"] == text
+                    or (text == "NONEMPTY" and following["value"].strip())
+                )
                 and node.get("empty")
                 and node.get("type") != "password"
                 and not any(s["action"] != "wait" for s in original[:i])

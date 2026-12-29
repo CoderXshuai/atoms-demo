@@ -189,6 +189,86 @@ def test_browser_assigns_rows_only_to_nearest_control(tmp_path):
     assert rows == {"titles": "volume", "prices": "tr"}
 
 
+def test_repair_does_not_print_the_checker_language():
+    from app.coding import leaked_assertion
+
+    path = "frontend/src/List.tsx"
+    ui = {path: '<p>ROWS:[["1","2"]]</p>'}
+    assert leaked_assertion(ui, {}, "显示记录") == path
+    assert leaked_assertion(ui, ui, "显示记录") is None
+    assert leaked_assertion(ui, {}, "解释 ROWS:[[1,2]]") is None
+    assert leaked_assertion({path: "<p>{amount} 元</p>"}, {}, "显示记录") is None
+
+
+def test_generic_api_rejection_keeps_status_exact_fields_and_zero_writes():
+    from checks.probe import matches_scenario
+
+    def response(text, code=422, count=0):
+        return json.dumps(
+            [
+                {"status": [code], "field": "detail", "value": text},
+                {"table": "requests", "count": count},
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    plan = {"requirements": [{"proof": "rejection"}]}
+    case = {"rules": [1], "requests": [{"field": "detail"}], "expected": response("错误提示")}
+    exact = deepcopy(case)
+    acceptance.bind_rejection_messages([exact], plan, "非法输入提示错误「错误提示」")
+    assert exact == case
+    acceptance.bind_rejection_messages([case], plan, "非法输入提示错误，不得写入记录")
+    assert matches_scenario(case, response("数量必须为正数"))
+    assert not matches_scenario(exact, response("数量必须为正数"))
+    assert case["expected"] == exact["expected"]
+    for text in ("已保存", "错误提示", "error", "", None, 17):
+        assert not matches_scenario(case, response(text))
+    assert not matches_scenario(case, response("数量必须为正数", 400))
+    assert not matches_scenario(case, response("数量必须为正数", count=1))
+
+
+def test_real_browser_checks_bound_units_and_fills_before_nonempty(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    fields = [
+        ("11 克", "9.00 元"),
+        ("11 千克", "9.00 元"),
+        ("11 克", "9.0 元"),
+        ("111 克", "9.00 元"),
+        ("11 克", "19.00 元"),
+    ]
+    html = '<input data-test="n">' + "".join(
+        f'<ul data-test="r{i}"><li><span>{weight}</span><b>{fee}</b></li></ul>'
+        for i, (weight, fee) in enumerate(fields)
+    )
+    html += '<ul data-test="split"><li><span>11 克</span><b>19.00 元</b></li><li><span>12 克</span><b>9.00 元</b></li></ul>'
+    expected = 'ROWS:[["11","9.00"]]'
+    cases = [
+        dict(
+            check([step("wait", "NONEMPTY", "n"), step("fill", "11", "n")], expected),
+            title=k,
+            target=k,
+        )
+        for k in ["r0", "r1", "r2", "r3", "r4", "split"]
+    ]
+    dom = [dict(test="n", tag="input", empty=True, type="text")]
+    plan = {"acceptance": ["输入11 克，计算为 9.00 元。"]}
+    prepared, changes = qa.prepare(cases, dom, "计费", plan)
+    assert changes and prepared[0]["steps"][0]["action"] == "fill"
+    assert cases[0]["steps"][0]["action"] == "wait"
+    assert "rowUnits" not in qa.prepare(cases, dom, "显示纯数字", plan)[0][0]
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=prepared)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, False, False, False, False], rows
+
+
 def test_browser_checks_painted_background_not_covered_css_or_accent(tmp_path):
     import os
 

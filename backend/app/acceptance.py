@@ -525,6 +525,24 @@ def check_contract(prior, proposed, uses_sessions=False):
                     history.append(key[-1])
 
 
+def bind_rejection_messages(cases, plan, goal):
+    """Bind generic error labels only before freeze. Keep HTTP and DB assertions exact."""
+    from .observations import generic_validation
+
+    links = plan.get("requirements", [])
+    for case in cases:
+        proofs = {links[i - 1]["proof"] for i in case["rules"] if 0 < i <= len(links)}
+        for request, wanted in zip(case["requests"], json.loads(case["expected"]), strict=False):
+            value = wanted.get("value")
+            if (
+                wanted.get("status") in ([400], [422])
+                and wanted.get("field") in ("detail", "error", "message")
+                and isinstance(value, str)
+                and generic_validation(value, proofs, goal)
+            ):
+                request["readAs"] = "validation"
+
+
 def design(roles, goal, plan, rules, surface, direction, existing, prior=(), uses_sessions=False):
     payload = {
         "用户原话": goal,
@@ -550,6 +568,7 @@ def design(roles, goal, plan, rules, surface, direction, existing, prior=(), use
         "互斥写入时，填写两个状态码表示两个连接同时发送，必须一成功一冲突并验证目标表恰好一条。若接口幂等，第二笔需独立的请求编号。"
         "concurrent_body_json 与 concurrent_bearer_from 仅在并发时按需填写第二笔完整请求体、身份引用，留空则复用第一笔。普通请求两者都为空字符串。"
         "field 使用响应 JSON 字段路径，数组用 0.id 等，value_json 填独立推导的精确 JSON 标量，字符串须含双引号。无需字段时两者均填空字符串。"
+        "拒绝输入时若用户未指定错误原文，不得编造 detail 值。验证指定拒绝状态码并查表确认零写入，具体页面报错由浏览器验证。"
         "有计算必须验证具体数值，不能仅断言成功。涉及持久化时 observations 必须包含成功写入后的表记录数断言。"
         "where_json 填精确匹配的列值 JSON 对象字符串，{} 表示整表计数。不得用 SQL、脚本或未声明的字段。"
         "回读时 value_json 和 where_json 中的 ID 可用完整字符串 $1.id 引用已创建资源。计费与数量直接用推算的常量。"
@@ -558,6 +577,7 @@ def design(roles, goal, plan, rules, surface, direction, existing, prior=(), use
         try:
             draft = roles.ask(BackendSuite, prompt, payload)
             cases = compile_cases(draft, surface, plan["acceptance"], payload["需要验证互斥写入"])
+            bind_rejection_messages(cases, plan, goal)
             check_contract(prior, cases, uses_sessions)
             return cases
         except (ValueError, TypeError) as exc:

@@ -176,7 +176,7 @@ const readStyles = (page, options) => page.evaluate((rules) => {
   return { ok, actual: details.join('，') }
 }, options)
 
-function matchRecords(records, wanted) {
+function matchRecords(records, wanted, units = {}) {
   if (!Array.isArray(wanted) || !wanted.length) return false
   let index = 0
   for (const record of records) {
@@ -184,7 +184,8 @@ function matchRecords(records, wanted) {
     if (!Array.isArray(fields) || fields.length < 2) return false
     const values = record.map(compact)
     if (fields.every((field) => {
-      const pos = values.indexOf(compact(field))
+      const unit = Object.hasOwn(units, field) ? units[field] : ''
+      const pos = values.findIndex((v) => v === compact(field) || (unit && v === compact(field) + unit))
       if (pos < 0) return false
       values.splice(pos, 1)
       return true
@@ -195,7 +196,7 @@ function matchRecords(records, wanted) {
 }
 
 const structured = (value) => /^(ROWS:|MIN_ROWS:|NONEMPTY$)/.test(value)
-const readStructured = async (el, value, readAs, before) => {
+const readStructured = async (el, value, readAs, before, units) => {
   if (readAs === 'headings') {
     const titles = await el.evaluateAll((nodes) => {
       const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
@@ -219,7 +220,7 @@ const readStructured = async (el, value, readAs, before) => {
   if (value === 'NONEMPTY') {
     const texts = await el.evaluateAll((nodes) => nodes.filter((n) =>
       n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    ).map((n) => n.innerText.trim()))
+    ).map((n) => n.matches('input:not([type=password]),textarea,select') ? n.value.trim() : n.innerText.trim()))
     return { ok: texts.length > 0 && texts.every(Boolean), actual: texts.join('\n').slice(0, 240) }
   }
   const records = await readRecords(el, value.startsWith('MIN_ROWS:'))
@@ -227,7 +228,7 @@ const readStructured = async (el, value, readAs, before) => {
     const count = records.filter((fields) => fields.length).length
     return { ok: count >= Number(value.slice(9)), actual: '可见记录 ' + count + ' 条' }
   }
-  return { ok: matchRecords(records, JSON.parse(value.slice(5))), actual: JSON.stringify(records).slice(0, 360) }
+  return { ok: matchRecords(records, JSON.parse(value.slice(5)), units), actual: JSON.stringify(records).slice(0, 360) }
 }
 // Match a whole table without concatenating unrelated rows.
 function tableSpec(value) {
@@ -427,7 +428,7 @@ try {
         const el = find(s.target)
         const value = reader(s.target, s.value)
         if (s.readAs || structured(value))
-          return (await readStructured(el, value, s.readAs, beforeSubmit.get(s.target))).ok
+          return (await readStructured(el, value, s.readAs, beforeSubmit.get(s.target), c.rowUnits)).ok
         if (s.action === 'heading' || s.action === 'placeholder') {
           const matches = (await inspectPage(page)).filter((v) => v.test === (data.bindings?.[s.target] || s.target))
           return matches.length === 1 && matches[0][s.action] === s.value &&
@@ -632,7 +633,7 @@ try {
           actual = c.structured.actual
           break
         }
-        if (isStructured) c.structured = await readStructured(targets, mode, c.readAs, beforeSubmit.get(c.target))
+        if (isStructured) c.structured = await readStructured(targets, mode, c.readAs, beforeSubmit.get(c.target), c.rowUnits)
         actual = isStructured ? c.structured.actual : c.property
           ? await el.evaluate((n, p) => getComputedStyle(n).getPropertyValue(p), c.property)
           : c.tableSpec

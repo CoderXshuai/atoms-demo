@@ -337,6 +337,25 @@ def long_revision(files, old):
     return None
 
 
+def leaked_assertion(files, old, goal):
+    """Do not let an automated repair paste the verifier's notation into the UI."""
+    syntax = re.compile(r"""\b(?:ROWS|TABLE|MIN_ROWS):\s*(?=\[|\$|\d|['"`])""")
+    if syntax.search(str(goal)):
+        return None
+    return next(
+        (
+            path
+            for path, text in files.items()
+            if path.startswith("frontend/src/")
+            and path.endswith((".tsx", ".jsx"))
+            and not path.endswith((".test.tsx", ".spec.tsx", ".test.jsx", ".spec.jsx"))
+            and syntax.search(text)
+            and not syntax.search(old.get(path, ""))
+        ),
+        None,
+    )
+
+
 def edit(roles, request, files, old, previous, check):
     direction = request.get("实施建议") or {}
     standalone = (
@@ -413,6 +432,7 @@ def edit(roles, request, files, old, previous, check):
         "检查从实际用户入口到产生结果的完整路径，覆盖错误状态和恢复，不可用常量答案、占位控件或演示数据代替逻辑。"
         "不要假定存在初始账号、用户未提供的密钥或环境变量。需要权限时由服务端校验。"
         "返修时查清实际结果与预期的差异，修复共性逻辑，不按用例输入分支，保留已通过的行为。"
+        "ROWS、TABLE、MIN_ROWS 和 NONEMPTY 是验收指令，绝不可作为界面文案或隐藏内容。记录应分行显示，每个字段独立且带约定单位，不得删除精度、单位或强行预填输入框。"
         "为 JSON 路由声明具体的 Pydantic 响应模型，保证 OpenAPI 字段完整。"
         "工程自检按 OpenAPI 自动生成只读 frontend/src/service.generated.ts 和 openapi.json，禁止自行写入。"
         "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"
@@ -448,6 +468,20 @@ def edit(roles, request, files, old, previous, check):
             toolkit.allow("ER", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
+            if (
+                not failed
+                and request.get("修复")
+                and tool.tool in ("finish", "check", "command")
+                and (path := leaked_assertion(files, old, request.get("用户", "")))
+            ):
+                observations.append(
+                    dict(
+                        tool=tool.tool,
+                        path=path,
+                        error="页面含验收指令。移除测试表达式，直接展示真实字段、数值和单位。",
+                    )
+                )
+                failed = True
             if (
                 not failed
                 and tool.tool in ("finish", "check", "command")

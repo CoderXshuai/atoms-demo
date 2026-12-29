@@ -314,6 +314,38 @@ def row_count(table, where):
     return read_counts([(table, where)])[0]
 
 
+def matches_scenario(case, actual):
+    """Keep raw observations for the report. Only a declared rejection message is semantic."""
+    import re
+
+    if not any(step.get("readAs") == "validation" for step in case["requests"]):
+        return actual == case["expected"]
+    try:
+        rows = json.loads(actual)
+        expected = json.loads(case["expected"])
+        if not isinstance(rows, list) or len(rows) != len(expected):
+            return False
+        for i, step in enumerate(case["requests"]):
+            if step.get("readAs") != "validation":
+                continue
+            text = rows[i].get("value")
+            if (
+                rows[i].get("status") not in ([400], [422])
+                or not isinstance(text, str)
+                or text.strip().casefold() in {"error", "错误", "错误提示", "nonempty"}
+                or not re.search(
+                    r"请输入|请选择|请填写|不能为空|不得|不能|必须|不允许|无效|不合法|有误|不正确|不支持|超出|invalid|required|must be|not allowed",
+                    text,
+                    re.I,
+                )
+            ):
+                return False
+            rows[i]["value"] = expected[i]["value"]
+        return json.dumps(rows, ensure_ascii=False, separators=(",", ":")) == case["expected"]
+    except (ValueError, KeyError, AttributeError, IndexError, TypeError):
+        return False
+
+
 def run(data, api, command):
     rows = []
     ui = []
@@ -380,7 +412,7 @@ def run(data, api, command):
             actual, category = str(exc), "evidence"
         except Exception as exc:
             actual = str(exc)[:120] or type(exc).__name__
-        passed = actual == c["expected"]
+        passed = matches_scenario(c, actual) if kind == "scenario" else actual == c["expected"]
         rows.append(
             dict(
                 title=c["title"],

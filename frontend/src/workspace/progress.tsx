@@ -58,7 +58,7 @@ function plain(text?: string) {
   return (
     text &&
     text.length <= 110 &&
-    !/\b(api|fastapi|git|react|tsx?|sql|python|data-test|vite|npm|qa|er|pytest|postgresql|typescript|router|leader)\b|接口|构建|联调|断言|脚手架|代码|工程|数据库|前端|后端|响应式|持久化|组件|密码|密钥|令牌|https?:\/\/|[<>{}\n]/i.test(
+    !/\b(api|fastapi|git|react|tsx?|sql|python|data-test|vite|npm|qa|engineer|pytest|postgresql|typescript|router|leader)\b|接口|构建|联调|断言|脚手架|代码|工程|数据库|前端|后端|响应式|持久化|组件|密码|密钥|令牌|https?:\/\/|[<>{}\n]/i.test(
       text,
     )
   )

@@ -151,7 +151,7 @@ def choose_project(direction, text):
 def direct(roles, request):
     choice = roles.ask(
         Direction,
-        "你是全栈 ER。默认 strategy=custom，从空白业务工程编写，只有完整匹配的业务才选择模板。"
+        "你是全栈 Engineer。默认 strategy=custom，从空白业务工程编写，只有完整匹配的业务才选择模板。"
         "delivery=ui 仅前端，api 需要服务端，persistent 需要跨刷新保存。"
         "domain=simple_list 仅适合一张清单，只有标题 title、完成布尔值 done、备注 notes，"
         "且没有额外数据关系、校验规则、金额、计算或工作流。仅此时可选 collection。"
@@ -208,7 +208,7 @@ def read_excerpt(source, find):
 
 def feedback(files, tool, old, windows):
     name = tool.path
-    toolkit.allow("ER", tool.tool)
+    toolkit.allow("Engineer", tool.tool)
     if tool.tool == "guide":
         return toolkit.guide(name)
     if tool.tool == "reference":
@@ -328,7 +328,7 @@ def frontend_hint(files, request, previous):
 
 
 def backend_hint(files, request, previous):
-    """Show ER the actual failing test setup, never the host environment."""
+    """Show Engineer the actual failing test setup, never the host environment."""
     logs = errors_for(request, previous)
     if not re.search(r"sqlite|no such table|tests/test_[\w]+\.py|alembic_version", logs, re.I):
         return {}
@@ -436,7 +436,7 @@ def edit(roles, request, files, old, previous, check):
         "为 JSON 路由声明具体的 Pydantic 响应模型，保证 OpenAPI 字段完整。"
         "工程自检按 OpenAPI 自动生成只读 frontend/src/service.generated.ts 和 openapi.json，禁止自行写入。"
         "后续阶段若已有生成客户端优先导入 request('POST items',{},body)，GET 无请求体传 undefined。"
-        "作为唯一写代码的 ER。按模块使用工具，能一次完成就同批 write 多个文件并以 finish 结束。progress 写实际工程动作。"
+        "作为唯一写代码的 Engineer。按模块使用工具，能一次完成就同批 write 多个文件并以 finish 结束。progress 写实际工程动作。"
         "参数 path 是相对路径，find 指定 patch 唯一原文、search 关键词或 read 起始行号或原文片段，value 为原始源代码或替换内容，未使用的参数填空字符串。"
         "guide 只读查看范例，path 为范例名或范例名/相对路径。从头开发时可借鉴片段，不能安装业务模块。"
         "command 的 path 只允许可核查的命令标识，运行包含该项的完整检查。多处 patch 可与 write 按顺序混排，冲突时本批次一起回滚。"
@@ -457,7 +457,7 @@ def edit(roles, request, files, old, previous, check):
     )
     observations = []
     # check and command both invoke the full build. Reuse only the last successful
-    # ER check on identical source. Sealing and the independent QA still run afresh.
+    # Engineer check on identical source. Sealing and the independent QA still run afresh.
     checked = next((o.get("checked") for o in reversed(previous or []) if o.get("checked")), None)
     ready = False
     failed = False
@@ -465,7 +465,7 @@ def edit(roles, request, files, old, previous, check):
     rollback = files.copy() if sum(t.tool == "patch" for t in result.actions) > 1 else None
     for tool in result.actions:
         try:
-            toolkit.allow("ER", tool.tool, standalone)
+            toolkit.allow("Engineer", tool.tool, standalone)
             if hasattr(roles, "usage"):
                 roles.usage["tools"] = roles.usage.get("tools", 0) + 1
             if (

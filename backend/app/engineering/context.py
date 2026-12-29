@@ -80,7 +80,7 @@ def tool_results(previous, budget=13500):
 
 
 def prepare(request, files, old, previous, standalone):
-    """Assemble one ER turn with a current, bounded source window plus on-demand tools."""
+    """Assemble one Engineer turn with a current, bounded source window plus on-demand tools."""
     direction = request.get("实施建议") or {}
     failed = request.get("当前失败证据") or []
     selected = request.get("定位") or {}
@@ -131,7 +131,7 @@ def prepare(request, files, old, previous, standalone):
         "项目规则": files["AGENTS.md"],
         "设计规范": design.reference(files),
         "已安装模块": json.loads(files["project.json"])["modules"],
-        "可用工具": sorted(toolkit.register("ER", standalone)),
+        "可用工具": sorted(toolkit.register("Engineer", standalone)),
         "可核查的命令": toolkit.CHECKS,
         "目录及版本": summary(files),
         "已完成修改": changes,
@@ -193,6 +193,6 @@ def prepare(request, files, old, previous, standalone):
             and k not in read
             and (k not in source or len(v) > len(source[k]))
         }
-        dialogue["相关片段"] = toolkit.retrieve(extra, query, "ER", cap=3200)
+        dialogue["相关片段"] = toolkit.retrieve(extra, query, "Engineer", cap=3200)
     dialogue["当前源码节选"] = source
     return dialogue

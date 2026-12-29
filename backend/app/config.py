@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dotenv import dotenv_values
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE = Path(__file__).resolve().parents[1]
@@ -28,8 +28,20 @@ class Settings(BaseSettings):
     database_url: str = ""
     openai_api_key: SecretStr | None = None
     openai_api_base: str = ""
-    openai_model: str = "gpt-5.4" if os.getenv("VERCEL") else ""
-    router_model: str = "gpt-5.4-mini" if os.getenv("VERCEL") else ""
+    openai_model: str = "gpt-6.2-sol" if os.getenv("VERCEL") else ""
+    router_model: str = "gpt-6-luna" if os.getenv("VERCEL") else ""
+    leader_model: str = Field(
+        default="gpt-6.3-astra" if os.getenv("VERCEL") else "",
+        validation_alias=AliasChoices("ATOMS_LEADER_MODEL", "leader_model"),
+    )
+    engineer_model: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATOMS_ENGINEER_MODEL", "engineer_model"),
+    )
+    qa_model: str = Field(
+        default="gpt-6.1-terra" if os.getenv("VERCEL") else "",
+        validation_alias=AliasChoices("ATOMS_QA_MODEL", "qa_model"),
+    )
     vercel_token: SecretStr | None = None
     vercel_team_id: str = ""
     vercel_project_id: str = ""

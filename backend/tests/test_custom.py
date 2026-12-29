@@ -43,7 +43,7 @@ def test_template_fits_the_business_contract():
     assert coding.choose_project({**orders, "domain": "other"}, "印刷计价")["strategy"] == "custom"
 
 
-def test_er_cannot_silently_add_business_module():
+def test_engineer_cannot_silently_add_business_module():
     actions = [
         dict(tool=t, path=p, value="", find="")
         for t, p in (("reference", "collection"), ("finish", ""))

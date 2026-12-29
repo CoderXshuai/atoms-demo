@@ -196,7 +196,7 @@ def test_duplicate_dispatch_cancel_and_queue(lab):
     assert len(jobs) == 1
     assert lab.post("/api/runs/" + first["run"] + "/cancel").status_code == 200
     with pytest.raises(Stale):
-        engine.Flow(lab.cfg, lab.log, jobs[0]).emit("ER", "late", "late")
+        engine.Flow(lab.cfg, lab.log, jobs[0]).emit("Engineer", "late", "late")
     assert execute(lab, following)["version"] == 1
 
 
@@ -205,7 +205,7 @@ def test_amend_stale_lease_and_stream(lab):
     old = lab.log.claim()
     revised = submit(lab, first["id"], amend=True, text="add a counter")
     with pytest.raises(Stale):
-        engine.Flow(lab.cfg, lab.log, old).emit("ER", "late", "late")
+        engine.Flow(lab.cfg, lab.log, old).emit("Engineer", "late", "late")
     cur = lab.log.claim()
     assert cur["ticket"] == old["ticket"]
     with lab.app.state.sessions.begin() as db:
@@ -213,7 +213,7 @@ def test_amend_stale_lease_and_stream(lab):
     new = lab.log.claim()
     assert cur["lease"] != new["lease"]
     with pytest.raises(Stale):
-        engine.Flow(lab.cfg, lab.log, cur).emit("ER", "late", "late")
+        engine.Flow(lab.cfg, lab.log, cur).emit("Engineer", "late", "late")
     engine.Flow(lab.cfg, lab.log, new).run()
     output = lab.get("/api/runs/" + revised["run"] + "/events?after=2")
     data = json.loads(output.text.split("data: ")[1])

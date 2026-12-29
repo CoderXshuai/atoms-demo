@@ -1,4 +1,4 @@
-// A final ER check on a throwaway build, before any QA suite is sealed.
+// A final Engineer check on a throwaway build, before any QA suite is sealed.
 // Only broken native navigation, missing resources and persistent viewport faults block.
 export async function inspectEntrances(page) {
   const defects = new Set()

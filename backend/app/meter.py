@@ -6,9 +6,22 @@ import time
 COUNTERS = ("calls", "input_tokens", "output_tokens", "tools")
 ROLES = {
     "Router": {"Intent", "Routing"},
-    "Leader": {"Advice", "Plan", "ProjectPlan", "Revision"},
-    "ER": {"Direction", "Batch", "Code", "RecordSpec"},
+    "Leader": {"Advice", "Answer", "Plan", "ProjectPlan", "Revision"},
+    "Engineer": {"Direction", "Batch", "Code", "RecordSpec"},
 }
+
+
+def actor_name(name):
+    # In the original event schema only QA and the developer had two-letter codes.
+    if len(name) == 2 and name.isupper() and name != "QA":
+        return "Engineer"
+    return name
+
+
+def normalized(usage):
+    if "roles" not in usage:
+        return usage
+    return {**usage, "roles": {actor_name(k): v for k, v in usage["roles"].items()}}
 
 
 def totals(usages):
@@ -19,13 +32,30 @@ def totals(usages):
     return result
 
 
-def reserve(agent, contract, limit):
+def light_planning(contract, request):
+    """Keep routine reads and single, localized presentation edits on the base model."""
+    if contract.__name__ in {"Advice", "Answer"}:
+        return True
+    if contract.__name__ != "ProjectPlan" or not request:
+        return False
+    return (
+        request.get("已有项目")
+        and request.get("定位")
+        and len(request.get("原文条目", [])) == 1
+        and not request.get("复现结果")
+        and not request.get("上次计划错误")
+    )
+
+
+def reserve(agent, contract, limit, request=None):
     role = next((k for k, v in ROLES.items() if contract.__name__ in v), "QA")
     model = (
         getattr(agent.config, role.lower() + "_model", None)
         or os.getenv("ATOMS_" + role.upper() + "_MODEL")
         or agent.config.openai_model
     )
+    if getattr(agent.config, "hosted", False) and light_planning(contract, request):
+        model = agent.config.openai_model
     with agent.lock:
         u = agent.usage
         if model in u.get("unavailableModels", ()):

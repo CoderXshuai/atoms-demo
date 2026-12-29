@@ -138,7 +138,7 @@ def test_native_reentry(setup, monkeypatch):
         assert journal.claim("native") is None
         Flow(cfg, journal, job).execute()
         with pytest.raises(Stale):
-            journal.update(job, seq=job["seq"] + 1, actor="ER", kind="late", message="late")
+            journal.update(job, seq=job["seq"] + 1, actor="Engineer", kind="late", message="late")
         for k in state:
             if (cfg.data_dir / k).is_dir():
                 shutil.rmtree(cfg.data_dir / k)
@@ -189,7 +189,7 @@ def test_explicit_retry_and_input(setup):
     job = journal.claim()
     assert job["text"].count("buyer only") == 1
     journal.update(
-        job, seq=job["seq"] + 1, actor="ER", kind="error", message="stop", status="failed"
+        job, seq=job["seq"] + 1, actor="Engineer", kind="error", message="stop", status="failed"
     )
     key = {"requestId": uid()}
     assert c.post(prefix + "/retry", json={**key, "baseVersionId": 99}).status_code == 409
@@ -280,7 +280,7 @@ def test_working_source_and_recovery_of_abandoned_lease(setup):
     journal.update(
         job,
         seq=job["seq"] + 1,
-        actor="ER",
+        actor="Engineer",
         kind="tools",
         message="edit",
         status="developing",
@@ -297,7 +297,7 @@ def test_working_source_and_recovery_of_abandoned_lease(setup):
     assert new["id"] == rid and new["result"]["_work"] == key and new["lease"] != job["lease"]
     assert new["result"]["_phase"] == "code" and new["repairs"] == 0
     with pytest.raises(Stale):
-        journal.update(job, seq=job["seq"] + 2, actor="ER", kind="late", message="old lease")
+        journal.update(job, seq=job["seq"] + 2, actor="Engineer", kind="late", message="old lease")
     assert journal.claim() is None
 
 

@@ -136,7 +136,7 @@ import './Panel'
     )
 
 
-def test_er_read_accepts_lines_and_excerpt_anchors_and_surfaces_failure_context():
+def test_engineer_read_accepts_lines_and_excerpt_anchors_and_surfaces_failure_context():
     from app.coding import frontend_hint, read_excerpt
 
     source = "\n".join(["prelude"] * 140 + ["locate the button", "check amount"])
@@ -217,7 +217,7 @@ def test_cloud_queue_respects_deployment_across_checkpoints_and_recovery(tmp_pat
         job = current.claim()
         assert job["id"] == rid
         current.update(
-            job, seq=job["seq"] + 1, actor="ER", kind="task", message="checkpoint", pause=True
+            job, seq=job["seq"] + 1, actor="Engineer", kind="task", message="checkpoint", pause=True
         )
         with current.sessions() as db:
             assert db.get(Run, rid).status != "queued"

@@ -130,7 +130,7 @@ export function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
     <div className="feed" ref={ref}>
       {turns.map((group) => {
         const r = group.at(-1)!
-        const entries = r.events.filter((e) => ['Router', 'Leader', 'QA', 'ER'].includes(e.actor))
+        const entries = r.events.filter((e) => ['Router', 'Leader', 'QA', 'Engineer'].includes(e.actor))
         return (
           <div className="turn" key={r.id}>
             <div className="bubble">{r.text}</div>
@@ -163,17 +163,17 @@ export function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
                 查看执行详情
                 <ChevronDown />
               </summary>
-              {['Router', 'Leader', 'ER', 'QA'].map((actor) => {
+              {['Router', 'Leader', 'Engineer', 'QA'].map((actor) => {
                 const items = entries.filter((e) => e.actor === actor)
                 if (!items.length) return null
-                const Icon = actor === 'ER' ? SquareTerminal : actor === 'QA' ? FlaskConical : Layers3
+                const Icon = actor === 'Engineer' ? SquareTerminal : actor === 'QA' ? FlaskConical : Layers3
                 return (
                   <details className="role" key={actor} open={r.id === p.active || r === p.runs.at(-1)}>
                     <summary>
                       <i className={'actor ' + actor}>
                         <Icon />
                       </i>
-                      {actor === 'ER' ? 'Engineer' : actor}
+                      {actor}
                       <span>
                         {actor === 'Leader'
                           ? '规划'
@@ -204,7 +204,7 @@ export function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
                           默认设置 · {text}
                         </p>
                       ))}
-                    {actor === 'ER' &&
+                    {actor === 'Engineer' &&
                       r.result.plan?.work?.stages.map((s) => {
                         const proof = r.result.stages?.find((item) => item.id === s.id)
                         return (
@@ -240,7 +240,7 @@ export function Feed({ p, turns }: { p: Detail; turns: Job[][] }) {
                           </details>
                         )
                       })}
-                    {actor === 'ER' && r.result.files && (
+                    {actor === 'Engineer' && r.result.files && (
                       <details className="entry">
                         <summary>变更文件 · {r.result.files.length}</summary>
                         <div className="paths">

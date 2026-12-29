@@ -435,11 +435,11 @@ def run(data):
         command(python, "-m", "compileall", "-q", "app", at=at)
         # Test setup/teardown may rebuild business tables. Inspect the migrated schema,
         # never the database left by a fixture. Both databases die with the same VM.
-        command(pg / "createdb", "--template=app", "er_tests")
+        command(pg / "createdb", "--template=app", "engineer_tests")
         test_env = {
             **os.environ,
-            "PGDATABASE": "er_tests",
-            "DATABASE_URL": os.environ["DATABASE_URL"].rsplit("/", 1)[0] + "/er_tests",
+            "PGDATABASE": "engineer_tests",
+            "DATABASE_URL": os.environ["DATABASE_URL"].rsplit("/", 1)[0] + "/engineer_tests",
         }
         tests = command(python, "-m", "pytest", "-q", "-p", "no:cacheprovider", at=at, env=test_env)
         generated = {}

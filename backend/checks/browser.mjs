@@ -1,4 +1,4 @@
-// Run inside a disposable ER or QA browser.
+// Run inside a disposable Engineer or QA browser.
 import { inspectEntrances } from './integrity.mjs'
 import { chromium } from 'playwright-core'
 import { readFileSync } from 'node:fs'
@@ -517,6 +517,7 @@ try {
             beforeSubmit.set(target, (await visibleValues(find(target))).map((text) => text.trim()))
         }
         if (s.action === 'reload') {
+          if (c.observeBeforeReload && i === steps.length - 1) continue
           await page.reload()
           if (removed.length) {
             // Do not accept a transient empty state before the page restores its data.
@@ -718,7 +719,7 @@ try {
         await page.waitForTimeout(100)
       }
       // Recheck at the final visible state, so a transient empty render cannot prove removal.
-      if (preserved.length) {
+      const verifyPreserved = async () => {
         const until = Date.now() + 4000
         do {
           await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
@@ -730,6 +731,7 @@ try {
           observations.push(target + ' · 操作前后可见记录一致')
         }
       }
+      if (preserved.length) await verifyPreserved()
       for (const step of removed) {
         if (await stillVisible(step)) throw Error(step.target + ' 仍显示旧值 ' + step.value)
         observations.push(step.target + ' · 已先确认显示，操作后不再显示 ' + step.value)
@@ -783,6 +785,14 @@ try {
         }))
       )
         throw Error('Target is obscured or transparent')
+      if (c.observeBeforeReload) {
+        if (!preserved.length || steps.at(-1)?.action !== 'reload') throw Error('Invalid reload check')
+        await page.reload()
+        await page.waitForLoadState('networkidle', { timeout: 4500 })
+        await verifyPreserved()
+        if (runtimeErrors.length) throw Error('Page error: ' + runtimeErrors[0])
+        observations.push('刷新后已再次核对可见记录')
+      }
     } catch (e) {
       failed = true
       actual = e.message.split('\n').slice(0, 4).join(' ').slice(0, 240)

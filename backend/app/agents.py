@@ -162,11 +162,11 @@ def browser_contract(request):
             "用例最终 target/expected 仍应断言当前可见的新状态或错误提示。仅看到新提示不能证明旧值消失。"
             "persistence 要在本例写入并确认完成后 reload 再读，api 和 concurrency 留给接口检查。"
             "fill 会等待控件就绪。不得在 fill 前 wait 它准备输入的示例值或 NONEMPTY。输入框读取当前值，不读取占位提示。"
-            "用户只要求输入框可见时，不得要求初始值或默认填入示例。初始页验证输入框可用和按钮文案，具体值另用 fill 用例核验。"
+            "用户只要求输入框可见时，不得要求初始值或默认填入示例。初始页验证标题与按钮，不得对空白表单字段断言 NONEMPTY。用 fill 核验可填写和输入值。"
             "不同页面状态分别建立用例。列表与标题可能分离，不能假设标题在列表内。"
             "多个区块标题分别用 wait 核对，最终 expected 只填一个标题或独立事实，禁止将多个标题用空格拼成一句。"
             "未指定错误原文时，对独立错误控件（如 form-error）使用 NONEMPTY，平台会验证操作后新增的有效报错。绝不把控件名 error 当成文案。用户指定原文时逐字核对。"
-            "拒绝操作不应新增或修改记录时，先创建并确认有效记录，再对列表使用 watchUnchanged 观察已有值，然后提交无效输入并检查错误提示。不要要求旧记录消失。"
+            "拒绝操作不应新增或修改记录时，先创建并确认有效记录，再对列表使用 watchUnchanged 观察已有值，然后提交无效输入并检查错误提示。不要要求旧记录消失。需要刷新时，先 wait 核对本次提交的错误提示，后 reload 并核对原有记录。除非用户要求，不应假设刷新后仍有临时提示。"
             '列表同一条记录的多个字段用 ROWS:[["编号","金额"]] 作为 wait 的 value 或最终 expected。每行填完整的可见字段值，至少两项，行按展示次序。'
             "可忽略未指定的时间等额外列。记录有单位时，ROWS 按约定写出每个字段的完整数值和单位。不可把多个字段或多行拼成连续字符串。精确行数与列顺序用 TABLE。"
             "展示页的可替换示例不是用户指定文案。仅按原话和明确控件约定验收，不得要求特定的虚构名称、价格、日期、地址和宣传语。"
@@ -228,7 +228,7 @@ class Agents:
         retried = False
         # One bounded transport retry, independent of structured-tool negotiation.
         for _ in range(4):
-            model, budget, entry, started = meter.reserve(self, contract, limit)
+            model, budget, entry, started = meter.reserve(self, contract, limit, data)
             options = dict(
                 model=model,
                 store=False,
@@ -322,7 +322,7 @@ class Agents:
         schema = Revision if request.get("当前验收标准") else Plan
         return self.ask(
             schema,
-            "作为 Leader，输出中文目标、任务、精确可测的业务标准。controls 为 ER 与 QA 约定每个 data-test 标识及可见文案、交互后文案（小写英文短横线标识）。已有功能沿用标识。列表标识应约定在包含行的容器上，避免列表标题和行混用标识。"
+            "作为 Leader，输出中文目标、任务、精确可测的业务标准。controls 为 Engineer 与 QA 约定每个 data-test 标识及可见文案、交互后文案（小写英文短横线标识）。已有功能沿用标识。列表标识应约定在包含行的容器上，避免列表标题和行混用标识。"
             "replaced_expectations 只填写用户明确要求废止或修改的原验收用例序号，从 1 开始，新增功能默认空数组。只在业务歧义会改变结果时填写 clarification，否则为 null。",
             request,
         )
@@ -336,7 +336,7 @@ class Agents:
                 "作为 Leader 制定可联调的中文实施计划。金额、权限等关键歧义才澄清，其余采用可逆默认值并写入 defaults。"
                 "新建页面的 design 按用户明确要求、项目规则、偏好排列优先级。已有项目仅在明确要求更换全站风格时填写，否则 null。"
                 "style 从 editorial 编辑排版、organic 温暖自然、gallery 深色作品、workspace 高密度操作、playful 活泼、minimal 极简中选。"
-                "layout 简述针对本项目的首屏主次、关键操作及手机重排。background、foreground、accent 仅填用户明确指定的色值或 null。"
+                "layout 简述针对本项目的首屏主次、关键操作及手机重排。将用户明确指定的中文或英文色名转为对应六位十六进制色值，填入 background、foreground、accent。保留明确色值，未指定项填 null。"
                 "涉及重复提交、幂等或并发写入时，在 defaults 明确重复请求的状态码和数据副作用，遵守用户及稳定版约定。"
                 "requirements 与 acceptance 一一同序，sources 填关联的原文条目编号，每个编号至少出现一次，可合并上下文。"
                 "逐项核对原文编号：每个数值都要在关联该编号的 acceptance 正文中原样出现，仅出现在目标、控件、默认值或推导出的结果中无效。"

@@ -122,6 +122,12 @@ def prepare(cases, controls, goal, plan=None):
     for item in controls:
         if sum(c["test"] == item["test"] for c in controls) > 1:
             known.pop(item["test"], None)
+    filled = {
+        s["target"]
+        for case in cases
+        for s in case.get("steps", [])
+        if s["action"] == "fill" and s["value"].strip()
+    }
     units = row_units(cases, goal, plan)
     # A draft may include a unit in the field itself. Preserve the full expectation.
     measures = {**units, **{v + u: u for v, u in units.items()}}
@@ -161,12 +167,30 @@ def prepare(cases, controls, goal, plan=None):
             and all(s["action"] == "wait" for s in steps)
             and re.search(r"输入框|文本框|输入控件", scoped)
             and re.search(r"可见|看到|显示|存在|展示|提供|包含|含有|设有|可输入|可填写", scoped)
+        )
+        requires_value = re.search(
+            r"初始值|默认|预填|预置|自动填|非空|不为空|已有内容|初始.*有值|prefill|default value|initial value|NONEMPTY",
+            goal + scoped,
+            re.I,
+        )
+        # A rejection has two distinct postconditions. Check the immediate message
+        # and the unchanged records, then reload and compare the same records again.
+        if (
+            proofs == {"rejection"}
+            and len(steps) >= 3
+            and [s["action"] for s in steps[-2:]] == ["click", "reload"]
+            and any(s["action"] == "watchUnchanged" for s in steps[:-2])
+            and not any(s["action"] in ("watchRemoval", "reload") for s in steps[:-2])
+            and re.search(r"error|alert|invalid|validation", case["target"], re.I)
             and not re.search(
-                r"初始值|默认|预填|预置|自动填|非空|不为空|已有内容|初始.*有值|prefill|initial value|NONEMPTY",
-                goal + scoped,
+                r"(?:刷新|重载|重新加载|reload|refresh)[^。；\n]*(?:提示|报错|错误|error|alert)"
+                r"|(?:提示|报错|错误|error|alert)[^，。；\n]*(?:保留|持久|不消失|persist)",
+                goal + "\n" + scoped,
                 re.I,
             )
-        )
+        ):
+            case = {**case, "observeBeforeReload": True}
+            reasons.append("提交后核对错误提示，刷新前后分别核对原有记录未改变")
         actions = set()
         readings = {}
         for i, item in enumerate(
@@ -176,8 +200,19 @@ def prepare(cases, controls, goal, plan=None):
                 mode = display_reader(item["value"], item["target"], proofs, goal, actions)
                 node = known.get(item["target"], {})
                 if (
-                    initial_control
-                    and item["value"] == "NONEMPTY"
+                    item["value"] == "NONEMPTY"
+                    and not requires_value
+                    and not actions - {"wait"}
+                    and (
+                        initial_control
+                        or (
+                            i < len(steps)
+                            and proofs
+                            and proofs <= {"visible", "action"}
+                            and item["target"] in filled
+                            and re.search(r"表单|输入|填写|form|field", scoped, re.I)
+                        )
+                    )
                     and node.get("empty")
                     and node.get("tag") in ("input", "textarea")
                     and node.get("type") not in ("password", "hidden")
@@ -204,6 +239,7 @@ def prepare(cases, controls, goal, plan=None):
             following = steps[i + 1] if i + 1 < len(steps) else {}
             if (
                 following.get("action") == "fill"
+                and step.get("readAs") != "editable"
                 and following["target"] == target
                 and (
                     following["value"] == text
@@ -212,9 +248,7 @@ def prepare(cases, controls, goal, plan=None):
                 and node.get("empty")
                 and node.get("type") != "password"
                 and not any(s["action"] != "wait" for s in original[:i])
-                and not re.search(
-                    r"初始值|默认值|预填|默认填|默认显示|prefill|initial value", goal, re.I
-                )
+                and not requires_value
             ):
                 steps[i], steps[i + 1] = following, step
                 reasons.append("先填写空输入框，再核对输入值")

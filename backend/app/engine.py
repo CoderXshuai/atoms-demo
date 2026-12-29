@@ -6,7 +6,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import runtime, storage
+from . import meter, runtime, storage
 from .agents import Agents
 from .artifacts import SOURCES, read_files, save_artifact, template
 from .db import uid
@@ -73,7 +73,7 @@ class Flow:
         key = uid()
         payload = storage.draft(self.config, key, files, html)
         self.emit(
-            "ER",
+            "Engineer",
             "draft",
             "首个可运行草稿已就绪，等待正式验收。",
             candidate={"artifact": key, "payload": payload},
@@ -81,7 +81,7 @@ class Flow:
 
     def publish(self, files, html, parent, restored=False):
         self.emit(
-            "ER" if not restored else "system",
+            "Engineer" if not restored else "system",
             "commit",
             "封存已核验的源码、项目规则与构建产物。",
             "publishing",
@@ -176,13 +176,13 @@ class Flow:
             )
             suite = example()
             self.emit("QA", "design", "载入 4 个固定验收场景，使用独立测试数据。")
-            self.emit("ER", "build", "检查模板类型、编译产物及 Python 记录接口。", "checking")
+            self.emit("Engineer", "build", "检查模板类型、编译产物及 Python 记录接口。", "checking")
             html = (
                 runtime.build_remote(self.config, files)
                 if self.config.hosted
                 else runtime.local_check(lambda: None)
             )
-            self.emit("ER", "checks", "示例已完成构建，交给 QA。")
+            self.emit("Engineer", "checks", "示例已完成构建，交给 QA。")
         elif (
             color
             and selection
@@ -190,7 +190,9 @@ class Flow:
             and selection["col"]
             and job["mode"] == "build"
         ):
-            self.emit("ER", "style", "定位选中的 JSX 节点，仅修改该节点的文字颜色。", "developing")
+            self.emit(
+                "Engineer", "style", "定位选中的 JSX 节点，仅修改该节点的文字颜色。", "developing"
+            )
             expected = color.group(1).lower()
             suite = [
                 dict(
@@ -210,14 +212,14 @@ class Flow:
                 else runtime.set_color(files["src/App.tsx"], selection, expected)
             )
             self.emit(
-                "ER",
+                "Engineer",
                 "compile",
                 "范围检查已通过，执行工程自检。",
                 "checking",
                 details={"files": ["src/App.tsx"]},
             )
             html = runtime.build_remote(self.config, files)
-            self.emit("ER", "checks", "类型检查和构建完成。")
+            self.emit("Engineer", "checks", "类型检查和构建完成。")
             self.emit("QA", "review", "已核对修改范围，补充移动端样式检查。", "reviewing")
             suite.append({**suite[0], "title": "移动端文字颜色", "width": 390})
             request = {"要求": job["text"], "选中目标": selection}
@@ -227,7 +229,7 @@ class Flow:
                 raise runtime.ExecutionError("尚未配置模型，请使用内置示例或检查 Worker 配置。")
             roles = self.roles = Agents(self.config)
             if hasattr(roles, "usage") and "usage" in job["result"]:
-                roles.usage.update(job["result"]["usage"])
+                roles.usage.update(meter.normalized(job["result"]["usage"]))
             request = {"要求": job["text"], "已有项目": bool(parent), "补充信息": job["scope"]}
             if parent:
                 request["项目"] = context(files)
@@ -397,7 +399,7 @@ class Flow:
                 return
             self.repairs += 1
             self.emit(
-                "ER",
+                "Engineer",
                 "repair",
                 f"按冻结的验收结果进行第 {self.repairs} / 2 次返修。",
                 "repairing",
@@ -410,7 +412,9 @@ class Flow:
             )
 
     def develop(self, roles, request, files):
-        self.emit("ER", "implement", "读取工程规则及代码，更新页面、样式与数据模型。", "developing")
+        self.emit(
+            "Engineer", "implement", "读取工程规则及代码，更新页面、样式与数据模型。", "developing"
+        )
         issue = ""
         for turn in range(3):
             candidate = roles.implement({**request, "当前源码": context(files), "自检诊断": issue})
@@ -418,7 +422,7 @@ class Flow:
             files["src/styles.css"] = candidate.css
             files["model.json"] = candidate.records.model_dump_json(indent=2)
             self.emit(
-                "ER",
+                "Engineer",
                 "compile",
                 f"第 {turn + 1} 轮自检 · 类型检查、生产构建、Python 读写。",
                 "checking",
@@ -431,9 +435,9 @@ class Flow:
                 if turn == 2:
                     raise
                 self.emit(
-                    "ER", "self_fix", "工程检查发现问题，按编译诊断自修，不占用 QA 返修次数。"
+                    "Engineer", "self_fix", "工程检查发现问题，按编译诊断自修，不占用 QA 返修次数。"
                 )
                 continue
-            self.emit("ER", "checks", "工程检查已通过，封存本轮候选。")
+            self.emit("Engineer", "checks", "工程检查已通过，封存本轮候选。")
             return html
         raise runtime.BuildError("Self-check exhausted")

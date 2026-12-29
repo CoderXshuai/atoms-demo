@@ -17,7 +17,7 @@ from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from . import observations, storage
+from . import meter, observations, storage
 from .config import Settings
 from .db import (
     Assignment,
@@ -115,7 +115,13 @@ def receipt(run, key):
 
 def events(db, rid, start=0):
     return [
-        dict(seq=e.seq, actor=e.actor, kind=e.kind, message=e.message, created=e.created)
+        dict(
+            seq=e.seq,
+            actor=meter.actor_name(e.actor),
+            kind=e.kind,
+            message=e.message,
+            created=e.created,
+        )
         for e in db.scalars(
             select(Progress)
             .where(Progress.run_id == rid, Progress.seq > start)
@@ -315,11 +321,15 @@ def create_app(config=None, *, start_worker=True):
             status=public_status(r.status),
             repairs=r.repairs,
             sourceRevision=r.result.get("_step") if r.result.get("_work") else None,
-            result={k: v for k, v in r.result.items() if not k.startswith("_")},
+            result={
+                k: meter.normalized(v) if k == "usage" and isinstance(v, dict) else v
+                for k, v in r.result.items()
+                if not k.startswith("_")
+            },
             assignments=[
                 dict(
                     key=a.dispatch,
-                    actor=a.actor,
+                    actor=meter.actor_name(a.actor),
                     status=a.status,
                     execution=a.execution,
                     candidate=a.candidate,
@@ -660,7 +670,7 @@ def create_app(config=None, *, start_worker=True):
                 and old.result.get("error")
             ):
                 # Rebuilding an unchanged, exhausted checkpoint cannot repair it.
-                # Give ER the latest failure, retaining self-check and Ticket usage.
+                # Give Engineer the latest failure, retaining self-check and Ticket usage.
                 r.result.update(_phase="code", _error=old.result["error"])
                 r.result["_direction"] = {
                     k: v for k, v in r.result.get("_direction", {}).items() if k != "approach"
@@ -671,7 +681,7 @@ def create_app(config=None, *, start_worker=True):
                 r.result["_tool_errors"] = [recent]
                 r.result["_error"] = recent.get("error") or r.result.get("_error", "")
             if r.result.get("_phase") == "code" and not r.result.get("_design"):
-                # No valid design was returned before interruption. Ask QA alongside ER.
+                # No valid design was returned before interruption. Ask QA alongside Engineer.
                 r.result.pop("_design", None)
             r.result.update(resumedFrom=old.id, _stage_step=0)
         if not p.active:

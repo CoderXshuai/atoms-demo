@@ -244,7 +244,7 @@ from app.db import engine
 
 
 def test_fixture_cleanup():
-    assert os.environ['PGDATABASE'] == engine.url.database == 'er_tests'
+    assert os.environ['PGDATABASE'] == engine.url.database == 'engineer_tests'
     with engine.begin() as conn:
         conn.execute(text('ALTER TABLE entries RENAME TO temporary_entries'))
 """

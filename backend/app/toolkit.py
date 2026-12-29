@@ -15,7 +15,7 @@ EDIT = {"write", "patch", "delete", "reference", "pip", "npm", "check", "command
 
 
 def register(role, standalone=False):
-    if role == "ER":
+    if role == "Engineer":
         return READ | (EDIT - ({"reference"} if standalone else set()))
     if role in ("Leader", "QA"):
         return READ.copy()

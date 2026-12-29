@@ -280,7 +280,9 @@ def test_three_stage_recovery_and_reject_stale_report(tmp_path, monkeypatch):
                 seen.append(job["id"])
             Flow(cfg, journal, job).execute()
             with pytest.raises(Stale):
-                journal.update(job, seq=job["seq"] + 1, actor="ER", kind="late", message="stale")
+                journal.update(
+                    job, seq=job["seq"] + 1, actor="Engineer", kind="late", message="stale"
+                )
             for key in state:
                 path = tmp_path / key
                 if path.exists():
@@ -310,7 +312,7 @@ def test_capabilities_and_atomic_patch_groups():
     files = base()
     before = dict(files)
     assert "write" not in toolkit.register("QA")
-    assert "reference" not in toolkit.register("ER", True)
+    assert "reference" not in toolkit.register("Engineer", True)
     assert "Trend" in toolkit.guide("dashboard")
     assert "button" in toolkit.guide("landing")
     with pytest.raises(ValueError):
@@ -352,7 +354,7 @@ def test_role_budget_counts_inflight_and_prior_attempts(monkeypatch):
     from app import meter
     from app.coding import Batch
 
-    monkeypatch.setenv("ATOMS_ER_MODEL", "model-er")
+    monkeypatch.setenv("ATOMS_ENGINEER_MODEL", "model-engineer")
     a = SimpleNamespace(
         lock=Lock(),
         config=SimpleNamespace(openai_model="fallback"),
@@ -360,11 +362,11 @@ def test_role_budget_counts_inflight_and_prior_attempts(monkeypatch):
         usage={"calls": 1, "input_tokens": 4, "output_tokens": 77840},
     )
     model, limit, entry, start = meter.reserve(a, Batch, 1000)
-    assert model == "model-er" and limit == 160
+    assert model == "model-engineer" and limit == 160
     with pytest.raises(ValueError, match="budget"):
         meter.reserve(a, Batch, 1000)
     meter.finish(a, entry, start, SimpleNamespace(input_tokens=1, output_tokens=10), limit)
-    assert entry["calls"] == 1 and a.usage["roles"]["ER"]["input_tokens"] == 1
+    assert entry["calls"] == 1 and a.usage["roles"]["Engineer"]["input_tokens"] == 1
     a.prior["calls"] = 54
     with pytest.raises(ValueError, match="budget"):
         meter.reserve(a, Batch, 500)
@@ -477,3 +479,35 @@ def test_check_commands_cannot_run_arbitrary_text():
     actions[0]["path"] = "frontend-tests"
     assert edit(role, {}, files, files.copy(), [], lambda: calls.append(1))[0]
     assert calls == [1]
+
+
+def test_role_model_selection_keeps_planning_and_qa_independent():
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from app import meter
+    from app.agents import ProjectPlan
+    from app.coding import Advice, Batch, Routing
+    from app.config import Settings
+
+    cfg = Settings(
+        _env_file=None,
+        hosted=True,
+        router_model="quick",
+        openai_model="base",
+        leader_model="planner",
+        engineer_model="builder",
+        qa_model="checker",
+    )
+    a = SimpleNamespace(lock=Lock(), config=cfg, usage={"calls": 0, "output_tokens": 0})
+    edit = {"已有项目": True, "定位": {"node": "h1"}, "原文条目": [(1, "标题")]}
+    assert meter.reserve(a, Routing, 200)[0] == "quick"
+    assert meter.reserve(a, ProjectPlan, 200, {})[0] == "planner"
+    assert meter.reserve(a, ProjectPlan, 200, edit)[0] == "base"
+    assert meter.reserve(a, ProjectPlan, 200, {**edit, "上次计划错误": "missing"})[0] == "planner"
+    assert meter.reserve(a, Advice, 200)[0] == "base"
+    assert meter.reserve(a, Batch, 200)[0] == "builder"
+    assert meter.reserve(a, dict, 200)[0] == "checker"
+    assert set(a.usage["roles"]) == {"Router", "Leader", "Engineer", "QA"}
+    a.usage["unavailableModels"] = ["checker"]
+    assert meter.reserve(a, dict, 200)[0] == "base"

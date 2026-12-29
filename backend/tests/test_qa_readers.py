@@ -512,7 +512,7 @@ def test_explicit_retry_verifies_sealed_build_after_reader_upgrade(tmp_path, mon
         log.update(
             job,
             seq=job["seq"] + 2,
-            actor="ER",
+            actor="Engineer",
             kind="repair",
             message="repair",
             status="repairing",
@@ -521,7 +521,7 @@ def test_explicit_retry_verifies_sealed_build_after_reader_upgrade(tmp_path, mon
         log.update(
             job,
             seq=job["seq"] + 3,
-            actor="ER",
+            actor="Engineer",
             kind="build_failed",
             message="stop",
             status="failed",
@@ -688,3 +688,70 @@ def test_real_browser_uses_dom_and_requires_same_row_and_unchanged_records(tmp_p
     compiled = qa.executable(cases, fixes)
     passed = execute(cfg, assemble([]), "qa", html=html, cases=compiled[5:6])["checks"]
     assert passed[0]["passed"] and passed[0]["expected"] == "B12.00"
+
+
+def test_form_ready_waits_require_a_real_fill_and_keep_later_value_checks():
+    dom = [dict(test="field", tag="input", type="text", empty=True)]
+    plan = {
+        "acceptance": ["显示表单", "填写并提交"],
+        "requirements": [{"proof": "visible"}, {"proof": "action"}],
+    }
+    wait = step("wait", "NONEMPTY", "field")
+    cases = [
+        dict(check([wait]), rules=[1, 2]),
+        dict(check([wait, step("fill", "A", "field"), wait]), rules=[2]),
+    ]
+    prepared, audit = qa.prepare(cases, dom, "", plan)
+    assert len(audit) == 2
+    assert all(c["steps"][0]["readAs"] == "editable" for c in prepared)
+    assert prepared[1]["steps"][-1] == wait
+    assert qa.prepare(cases[:1], dom, "", plan) == (cases[:1], [])
+    assert qa.prepare(cases, dom, "已有默认值", plan) == (cases, [])
+    assert qa.prepare(cases, dom * 2, "", plan) == (cases, [])
+
+
+def rejection_timing(button):
+    return dict(
+        check(
+            [step("watchUnchanged", "B"), step("click", "", button), step("reload", "")],
+            "invalid input",
+        ),
+        target="form-error",
+        title=button,
+    )
+
+
+def test_transient_notice_needs_rejection_and_a_separate_no_write_observation():
+    plan = {"requirements": [{"proof": "rejection"}]}
+    cases = [rejection_timing("go")]
+    prepared, audit = qa.prepare(cases, [], "提示错误且拒绝新增", plan)
+    assert audit and prepared[0] == {**cases[0], "observeBeforeReload": True}
+    for goal in ["刷新后仍然显示错误", "错误提示必须保留", "after reload still show error"]:
+        assert qa.prepare(cases, [], goal, plan) == (cases, [])
+    assert qa.prepare(cases, [], "", {"requirements": [{"proof": "action"}]}) == (cases, [])
+    cases[0]["steps"].pop(0)
+    assert qa.prepare(cases, [], "", plan) == (cases, [])
+
+
+def test_real_browser_verifies_notice_then_unchanged_records_after_reload(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<div id="root"><p data-test="data" id="rows">B</p>
+    <p data-test="form-error" id="msg"></p>
+    <button data-test="good" onclick="msg.textContent='invalid input'">go</button>
+    <button data-test="bad" onclick="msg.textContent='wrong'">bad</button>
+    <button data-test="mutate" onclick="msg.textContent='invalid input';sessionStorage.changed='1'">mutate</button>
+    <script>if (sessionStorage.changed) rows.textContent='C'</script></div>"""
+    cases = [rejection_timing(name) for name in ["good", "bad", "mutate"]]
+    plan = {"requirements": [{"proof": "rejection"}]}
+    prepared, _ = qa.prepare(cases, [], "", plan)
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=prepared)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, False], rows
+    assert "发生了变化" in rows[-1]["actual"]

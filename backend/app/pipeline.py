@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pydantic import ValidationError
 
-from . import acceptance, coding, executor, history, stages, storage
+from . import acceptance, coding, executor, history, meter, stages, storage
 from . import observations as qa_signals
 from .agents import Agents
 from .artifacts import preview
@@ -113,7 +113,7 @@ def perform(flow, parent):
             return flow.emit("system", "credentials", "尚未接入模型服务。", "blocked")
         flow.roles = Agents(config)
         flow.roles.prior = job.get("prior", {})
-        flow.roles.usage.update(state.get("usage", {}))
+        flow.roles.usage.update(meter.normalized(state.get("usage", {})))
     roles = flow.roles
     ctx = context.planning(original, scope, job)
     ctx["项目规则"] = files["AGENTS.md"]
@@ -464,7 +464,7 @@ def perform(flow, parent):
                         "已有商品订单参考包含注册、角色、商品、库存、订单和销售。约定用 gate,name,password,enter,switch,logout,new,title,sku,price,initial,save,stock-0,plus-0,checkout,cancel-0,total 等现有控件。"
                     )
                 try:
-                    # Omit starter code for new projects only. ER still gets its tools and source.
+                    # Omit starter code for new projects only. Engineer still gets its tools and source.
                     plan = roles.architect(
                         ctx
                         if parent
@@ -545,7 +545,7 @@ def perform(flow, parent):
                 if len(state["plan"].get("work", {}).get("stages", [])) > 1:
                     message = "按阶段从基础工程开发，保留参考库供查阅。"
             if update(
-                "ER",
+                "Engineer",
                 "workspace",
                 message,
                 "developing",
@@ -566,11 +566,11 @@ def perform(flow, parent):
             step = state.get("_step", 0)
             stage = stages.current(state, attempt)
             if state.get("_stage_step", step) >= 8:
-                return update("ER", "limit", "开发步骤达到上限，保留最新检查点。", "blocked")
+                return update("Engineer", "limit", "开发步骤达到上限，保留最新检查点。", "blocked")
             design = state.get("_design")
             observations = state.get("_observations", [])
             update(
-                "ER",
+                "Engineer",
                 "task",
                 f"阶段 {stage['id']}/{stage['total']} · {stage['title']}"
                 if stage
@@ -601,7 +601,7 @@ def perform(flow, parent):
                         roles, request(), files, original, observations, build
                     )
                 else:
-                    return update("ER", "blocked", "返修需要可用的模型连接。", "blocked")
+                    return update("Engineer", "blocked", "返修需要可用的模型连接。", "blocked")
                 if future:
                     design = future.result()
                     update(
@@ -620,7 +620,7 @@ def perform(flow, parent):
             repeats = state.get("_noProgress", 0) + 1 if state.get("_progress") == progress else 0
             if not ready and repeats >= 2:
                 return update(
-                    "ER",
+                    "Engineer",
                     "no_progress",
                     "三次工具执行没有新证据，保留检查点。",
                     "blocked",
@@ -628,7 +628,7 @@ def perform(flow, parent):
                     checkpoint=checkpoint(),
                 )
             if update(
-                "ER",
+                "Engineer",
                 "tools",
                 msg,
                 "checking" if ready else "developing",
@@ -714,7 +714,7 @@ def perform(flow, parent):
                 n = state.get("_self", 0) + 1
                 if n == 2 and roles and not state.get("_replanned"):
                     if update(
-                        "ER",
+                        "Engineer",
                         "blocked_path",
                         "重复自检失败，申请 Leader 调整实现路径。",
                         "replanning",
@@ -726,14 +726,14 @@ def perform(flow, parent):
                     continue
                 if n > 2 or not roles:
                     return update(
-                        "ER",
+                        "Engineer",
                         "build_failed",
                         "工程自检未通过，保留稳定版。",
                         "failed",
                         details={"error": str(exc)},
                     )
                 if update(
-                    "ER",
+                    "Engineer",
                     "self_repair",
                     f"工程自检失败，正在内部修复 {n}/2。",
                     "checking",
@@ -747,7 +747,7 @@ def perform(flow, parent):
                 key = uid()
                 proof["checkpoint"] = key
                 if update(
-                    "ER",
+                    "Engineer",
                     "stage_checked",
                     f"阶段 {stage['id']} 已检查并保存 · 下一阶段 {state['plan']['work']['stages'][len(completed)]['title']}",
                     "developing",
@@ -790,7 +790,7 @@ def perform(flow, parent):
                 and (backend_required or state["plan"].get("work", {}).get("needs_script"))
             )
             if update(
-                "ER",
+                "Engineer",
                 "build",
                 f"迁移、pytest、类型检查和 Vite 构建通过，用时 {elapsed} 秒。",
                 "reviewing",
@@ -1154,11 +1154,11 @@ def perform(flow, parent):
                     return update("system", "credentials", "返修需要可用的模型连接。", "blocked")
                 roles = flow.roles = Agents(config)
                 roles.prior = job.get("prior", {})
-                roles.usage.update(state.get("usage", {}))
+                roles.usage.update(meter.normalized(state.get("usage", {})))
             # Recheck the persisted status before decrementing the repair budget.
             update("QA", "failure", "业务断言失败，按原套件回归。", "testing")
             if update(
-                "ER",
+                "Engineer",
                 "repair",
                 f"根据失败证据开始第 {flow.repairs + 1} 次返修。",
                 "repairing",

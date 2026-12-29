@@ -521,6 +521,7 @@ def run(data):
                 "dist": output,
                 "html": output["index.html"],
                 "smoke": True,
+                "integrity": data.get("integrity", False),
                 "cases": [{"title": "mount", "expected": "mounted"}],
             }
             evidence = json.loads(
@@ -531,6 +532,14 @@ def run(data):
             if not evidence or not evidence[0]["passed"]:
                 raise ValueError("React mount failed: " + str(evidence)[:490])
             surface["dom"] = evidence[0].get("dom", [])
+            if payload["integrity"]:
+                report = evidence[0].get("integrity")
+                if not report or report.get("widths") != [1280, 390]:
+                    raise ValueError("完整性检查未返回桌面和手机结果")
+                if report["defects"]:
+                    raise ValueError("页面完整性检查失败：" + "；".join(report["defects"])[:680])
+                surface["integrity"] = report
+                gates["页面完整性"] = "passed"
         finally:
             service.terminate()
             service.wait(5)

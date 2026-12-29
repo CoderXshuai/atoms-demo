@@ -12,6 +12,8 @@ from . import observations as qa_signals
 from .agents import Agents
 from .artifacts import preview
 from .db import uid
+from .engineering import context
+from .engineering import design as visual
 from .runtime import BuildError, ExecutionError
 from .suite import contract
 from .workspace import base, recipe, signature, validate
@@ -113,15 +115,8 @@ def perform(flow, parent):
         flow.roles.prior = job.get("prior", {})
         flow.roles.usage.update(state.get("usage", {}))
     roles = flow.roles
-    ctx = {
-        "用户": job["text"],
-        "历史要求": scope.get("prior"),
-        "已有计划": scope.get("previous_plan"),
-        "偏好": scope.get("preferences"),
-        "定位": selected,
-        **coding.context(original),
-        "项目规则": files["AGENTS.md"],
-    }
+    ctx = context.planning(original, scope, job)
+    ctx["项目规则"] = files["AGENTS.md"]
     if job["previous"]:
         ctx["当前验收标准"] = [(t["title"], t["expected"]) for t in job["previous"]]
 
@@ -184,7 +179,9 @@ def perform(flow, parent):
     def build():
         nonlocal surface, last_checks
         validate(files)
-        res = run("build")
+        stage = stages.current(state, flow.repairs)
+        final = not stage or stage["last"]
+        res = run("build", integrity=bool(final and not job.get("restore")))
         surface = res.get("surface", {})
         if res.get("generated"):
             files.update(res["generated"])
@@ -197,8 +194,7 @@ def perform(flow, parent):
             "mount": "passed",
             **res.get("checks", {}),
         }
-        stage = stages.current(state, flow.repairs)
-        if not parent and not sample and (not stage or stage["last"]):
+        if not parent and not sample and final:
             acceptance.preflight(state.get("_direction", {}), files, original, surface)
         dist = res["dist"]
         return preview(dist["index.html"], dist.__getitem__), res["elapsed"]
@@ -235,6 +231,9 @@ def perform(flow, parent):
                         for t in state.get("_design", [])
                     ],
                     "真实页面结构": surface.get("dom", []),
+                    "优先结合原始需求核对的导航，非确定缺陷": surface.get("integrity", {}).get(
+                        "review", []
+                    ),
                 }
             )
         linked = state["plan"].get("requirements")
@@ -311,7 +310,6 @@ def perform(flow, parent):
             "本阶段需求核对": focus,
             **ctx,
             "计划": state["plan"],
-            "模块": files["project.json"],
             "当前失败证据": state.get("_failures", []),
             "实施建议": state.get("_direction"),
             "当前阶段": stage,
@@ -319,7 +317,6 @@ def perform(flow, parent):
                 {k: s.get(k) for k in ("id", "goal", "files", "interfaceChanges", "tables")}
                 for s in state.get("stages", [])
             ],
-            "当前源码": coding.context(files) if state.get("stages") else {},
             "当前接口": surface.get("routes", {}),
             "修复": bool(flow.repairs),
             "反馈": state.get("_error", ""),
@@ -381,11 +378,19 @@ def perform(flow, parent):
                 if not needs_model
                 else coding.route(
                     roles,
-                    {k: value for k, value in ctx.items() if k not in ("页面", "API", "工程文件")},
+                    context.routing(ctx),
                 )
             )
             if intent["intent"] == "question":
-                answer = roles.ask(coding.Advice, "根据当前工程回答用户问题，不写代码。", ctx)
+                answer = roles.ask(
+                    coding.Advice,
+                    "根据当前工程回答用户问题，不写代码。",
+                    {
+                        **coding.context(original),
+                        **ctx,
+                        "关联代码": coding.toolkit.retrieve(original, job["text"], "Leader"),
+                    },
+                )
                 return update("Leader", "answer", answer.answer, "answered")
             if intent["intent"] in ("clarify", "unsupported"):
                 return update("Leader", "question", intent["scope"], "clarify")
@@ -393,6 +398,7 @@ def perform(flow, parent):
                 update("QA", "reproduce", "在稳定版本的独立副本复现故障。", "testing")
                 probe = roles.design(
                     {
+                        **coding.context(original),
                         "目标": "复现用户故障。基于真实页面 data-test 给出可执行步骤和正确行为，不改变预期。",
                         **ctx,
                     }
@@ -443,6 +449,7 @@ def perform(flow, parent):
             ctx["原文片段"] = state.get("_route", {}).get("parts", [])
             if parent:
                 ctx["关联代码"] = coding.toolkit.retrieve(original, ctx["用户"], "Leader")
+                ctx["工程文件"] = sorted(original)
             if needs_model:
                 ctx["可参考的已实现模块"] = {
                     name: entry[0] for name, entry in coding.CATALOG.items()
@@ -517,6 +524,13 @@ def perform(flow, parent):
                 direction = {"strategy": "custom"}
             if direction["strategy"] in ("console", "collection") and not parent:
                 recipe(files, direction["strategy"])
+            design_spec = visual.reference(files)
+            if needs_model:
+                design_spec = visual.install(
+                    files, state["plan"].get("design"), direction, not parent
+                )
+                if design_spec and not parent:
+                    direction["accent"] = design_spec["tokens"]["accent"]
             if direction.get("title") and not parent:
                 files["frontend/src/project.json"] = json.dumps(
                     {k: direction[k] for k in ("title", "accent")}, ensure_ascii=False
@@ -540,6 +554,7 @@ def perform(flow, parent):
                     "implementation": {
                         "strategy": direction["strategy"] if not parent else "existing",
                         "delivery": direction.get("delivery"),
+                        "style": design_spec["style"] if design_spec else None,
                     },
                 },
                 checkpoint=checkpoint(),
@@ -783,6 +798,7 @@ def perform(flow, parent):
                     "_sealed": sealed,
                     "stages": completed,
                     "engineeringChecks": last_checks,
+                    "integrity": surface.get("integrity"),
                     "files": [
                         k
                         for k in sorted(files.keys() | original.keys())

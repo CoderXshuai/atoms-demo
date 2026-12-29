@@ -17,6 +17,7 @@ exec "$root/bwrap" --die-with-parent --new-session --unshare-all --clearenv \
   --ro-bind "$root/$(test "$modules" = installed && echo deps || echo "$modules/deps")" /deps --ro-bind "$root/$modules/node_modules" /tmp/app/frontend/node_modules \
   --ro-bind "$root/checks/node_modules" /tmp/app/checks/node_modules \
   --ro-bind "$PWD/contract.py" /tmp/app/contract.py --ro-bind "$PWD/qa_script.py" /tmp/app/qa_script.py --ro-bind "$PWD/box.py" /tmp/app/box.py --ro-bind "$PWD/probe.py" /tmp/app/probe.py --ro-bind "$PWD/browser.mjs" /tmp/app/checks/browser.mjs \
+  --ro-bind "$PWD/integrity.mjs" /tmp/app/checks/integrity.mjs \
   --ro-bind "$PWD/style.mjs" /tmp/app/checks/style.mjs \
   --setenv HOME /tmp --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 --setenv PYTHONPATH /deps \
   --setenv PYTHONDONTWRITEBYTECODE 1 --setenv ATOMS_LIB /deps python3 box.py

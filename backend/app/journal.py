@@ -7,6 +7,7 @@ from sqlalchemy import or_, select, update
 
 from . import meter, observations, storage
 from .db import Assignment, Candidate, Progress, Project, Run, Version, uid
+from .engineering.context import recent_versions
 from .workspace import signature
 
 TERMINAL = {
@@ -133,6 +134,7 @@ class Journal:
                 restore=src.artifact if src else None,
                 restore_commit=src.commit if src else None,
                 base_commit=base.commit if base else None,
+                recent=recent_versions(db, p.id, p.version) if base and not restore else [],
                 studio=bool(base and base.schema_spec.get("studio")),
                 remote=self.config.hosted,
                 scope=row.scope,

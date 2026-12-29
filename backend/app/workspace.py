@@ -41,6 +41,7 @@ def allowed(name, write=False):
     ):
         return False
     if name in ADMIN or name in (
+        "frontend/src/atoms-theme.css",
         "frontend/src/openapi.json",
         "frontend/src/service.generated.ts",
         "frontend/src/http.test.ts",

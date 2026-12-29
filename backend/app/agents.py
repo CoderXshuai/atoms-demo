@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from . import meter
+from .engineering.design import Brief
 from .stages import WorkPlan, validate_plan
 
 
@@ -45,6 +46,7 @@ class Requirement(BaseModel):
 
 
 class ProjectPlan(Plan):
+    design: Brief | None = None
     requirements: list[Requirement] = Field(max_length=8)
     work: WorkPlan
     replaced_expectations: list[int] = Field(max_length=16)
@@ -196,6 +198,21 @@ class Agents:
         self.lock = threading.Lock()
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
 
+    def _unavailable(self, exc, model):
+        # Only downgrade unavailable role overrides. Never hide quota or schema errors.
+        if model == self.config.openai_model or getattr(exc, "code", None) not in (
+            "model_not_found",
+            "model_not_available",
+            "model_access_denied",
+            "unsupported_model",
+        ):
+            return False
+        with self.lock:
+            unavailable = self.usage.setdefault("unavailableModels", [])
+            if model not in unavailable:
+                unavailable.append(model)
+        return True
+
     def ask(self, contract, instructions, data):
         from openai import (
             APIConnectionError,
@@ -210,7 +227,7 @@ class Agents:
         native = coding and mode != "structured" and not self.usage.get("structuredFallback")
         retried = False
         # One bounded transport retry, independent of structured-tool negotiation.
-        for _ in range(3):
+        for _ in range(4):
             model, budget, entry, started = meter.reserve(self, contract, limit)
             options = dict(
                 model=model,
@@ -220,6 +237,8 @@ class Agents:
                 + instructions,
                 input=json.dumps(data, ensure_ascii=False),
             )
+            if getattr(self.config, "hosted", False) and model.startswith("gpt-6"):
+                options["reasoning"] = {"effort": "low"}
             response = None
             try:
                 if native:
@@ -258,6 +277,8 @@ class Agents:
                         raise ValueError("No structured response")
                     return result
             except BadRequestError as exc:
+                if self._unavailable(exc, model):
+                    continue
                 if (
                     not native
                     or mode == "native"
@@ -268,6 +289,8 @@ class Agents:
                 ):
                     raise
             except (APIConnectionError, APIStatusError) as exc:
+                if self._unavailable(exc, model):
+                    continue
                 status = getattr(exc, "status_code", None)
                 delay = getattr(getattr(exc, "response", None), "headers", {}).get("retry-after")
                 if (
@@ -311,6 +334,9 @@ class Agents:
             plan = self.ask(
                 ProjectPlan,
                 "作为 Leader 制定可联调的中文实施计划。金额、权限等关键歧义才澄清，其余采用可逆默认值并写入 defaults。"
+                "新建页面的 design 按用户明确要求、项目规则、偏好排列优先级。已有项目仅在明确要求更换全站风格时填写，否则 null。"
+                "style 从 editorial 编辑排版、organic 温暖自然、gallery 深色作品、workspace 高密度操作、playful 活泼、minimal 极简中选。"
+                "layout 简述针对本项目的首屏主次、关键操作及手机重排。background、foreground、accent 仅填用户明确指定的色值或 null。"
                 "涉及重复提交、幂等或并发写入时，在 defaults 明确重复请求的状态码和数据副作用，遵守用户及稳定版约定。"
                 "requirements 与 acceptance 一一同序，sources 填关联的原文条目编号，每个编号至少出现一次，可合并上下文。"
                 "逐项核对原文编号：每个数值都要在关联该编号的 acceptance 正文中原样出现，仅出现在目标、控件、默认值或推导出的结果中无效。"
@@ -322,7 +348,7 @@ class Agents:
                 "controls 统一规定 data-test 英文名、输入值和可见文案，列表容器标记必须包含各行。验收必须可执行。"
                 "独立错误提示用带 error 的标识，约定自然的用户语言，禁止把标识当成可见文案。不同标题不能拼成一句验收。"
                 "work.stages 按依赖排序，序号从1开始，第一项 depends_on 为空，后续至少引用一个较早阶段。"
-                "每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
+                "在 focus 写清用户从哪个入口做什么、可观察的结果或数据变化和失败边界。不要引入未要求的业务。每个阶段 rules 填验收标准编号，所有阶段合计覆盖全部标准。focus 写需要核验的接口、文件或联调行为。"
                 "简单需求和完全匹配现有参考的项目仅1段。多实体、关联约束、权限或复杂流程按业务依赖分2至4段。"
                 "纯展示、无业务交互的单页一次完成内容和响应式样式。对用户未指定的样例内容只约定结构、数量和完整性，不把虚构文案写成硬性要求。"
                 "目标和阶段标题面向普通用户，使用简短日常用语。控件、技术细节写在 controls 或 focus，不重复描述。"

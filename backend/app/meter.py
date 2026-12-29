@@ -28,6 +28,8 @@ def reserve(agent, contract, limit):
     )
     with agent.lock:
         u = agent.usage
+        if model in u.get("unavailableModels", ()):
+            model = agent.config.openai_model
         total = totals([getattr(agent, "prior", {}), u])
         remaining = min(78000 - u["output_tokens"], 156000 - total["output_tokens"])
         remaining -= getattr(agent, "_pending_tokens", 0)

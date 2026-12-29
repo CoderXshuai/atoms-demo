@@ -1,4 +1,5 @@
-// Browser checks run in the QA environment only.
+// Run inside a disposable ER or QA browser.
+import { inspectEntrances } from './integrity.mjs'
 import { chromium } from 'playwright-core'
 import { readFileSync } from 'node:fs'
 const data = JSON.parse(readFileSync(0, 'utf8'))
@@ -356,6 +357,7 @@ try {
     page.on('requestfailed', (req) => inFlight.delete(req))
     let pending = null
     let inspectButton = false
+    let inspectingNavigation = false
     let matchingRequests = 0
     let faultObserved = false
     page.on('pageerror', (e) => runtimeErrors.push(e.message.slice(0, 180)))
@@ -379,6 +381,7 @@ try {
         }
         if (!url.pathname.startsWith('/api/')) return route.abort()
         const method = route.request().method()
+        if (inspectingNavigation && !['GET','HEAD'].includes(method)) return route.abort()
         if (c.fault && method === c.fault.method && url.pathname === '/api/' + c.fault.path) {
           matchingRequests++
           if (matchingRequests === c.fault.occurrence) {
@@ -425,7 +428,11 @@ try {
         )
         if (runtimeErrors.length) throw Error(runtimeErrors[0])
         actual = 'mounted'
-        rows.push({ passed: true, dom: await inspectPage(page) })
+        const dom = await inspectPage(page)
+        inspectingNavigation = !!data.integrity
+        const integrity = inspectingNavigation ? await inspectEntrances(page) : undefined
+        if (runtimeErrors.length) throw Error(runtimeErrors[0])
+        rows.push({ passed: true, dom, integrity })
         continue
       }
       const find = (t) => page.locator('[data-test="' + (data.bindings?.[t] || t) + '"]')

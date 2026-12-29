@@ -74,7 +74,13 @@ def remote(config, payload, files, timeout, retain):
         try:
             if fresh:
                 fixed = dependencies(files)
-                for name in ("package.json", "package-lock.json", "browser.mjs", "style.mjs"):
+                for name in (
+                    "package.json",
+                    "package-lock.json",
+                    "browser.mjs",
+                    "style.mjs",
+                    "integrity.mjs",
+                ):
                     fixed["checks/" + name] = (CHECKS / name).read_text(encoding="utf8")
                 for name in ("box.py", "probe.py", "qa_script.py", "contract.py"):
                     fixed[name] = (CHECKS / name).read_text(encoding="utf8")
@@ -178,7 +184,14 @@ def execute(config, files, action, *, cloud=False, retain=None, **kwargs):
         "verifier": signature(
             {
                 n: (CHECKS / n).read_text(encoding="utf8")
-                for n in ("box.py", "probe.py", "qa_script.py", "contract.py", "browser.mjs")
+                for n in (
+                    "box.py",
+                    "probe.py",
+                    "qa_script.py",
+                    "contract.py",
+                    "browser.mjs",
+                    "integrity.mjs",
+                )
             }
         ),
     }

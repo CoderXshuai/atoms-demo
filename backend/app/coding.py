@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field
 
 from . import toolkit
 from .agents import Intent
+from .engineering.context import prepare
 from .runtime import BuildError
-from .workspace import CATALOG, allowed, hash_of, recipe, signature, summary, validate
+from .workspace import CATALOG, allowed, hash_of, recipe, signature, validate
 
 TEST_ENVIRONMENT = (
     "平台先迁移 PostgreSQL，再给 pytest 单独的已迁移数据库副本。直接 from app.main import app，使用 with TestClient(app) as client。"
@@ -232,11 +233,16 @@ def feedback(files, tool, old, windows):
         return "\n".join(difflib.unified_diff(old.get(name, "").splitlines(), source.splitlines()))[
             :4000
         ]
-    if not allowed(name, True) or name in (
-        "backend/app/db.py",
-        "backend/app/main.py",
-        "backend/tests/test_boot.py",
-        "frontend/src/http.ts",
+    if (
+        not allowed(name, True)
+        or name
+        in (
+            "backend/app/db.py",
+            "backend/app/main.py",
+            "backend/tests/test_boot.py",
+            "frontend/src/http.ts",
+        )
+        or (name == "frontend/src/main.tsx" and "frontend/src/atoms-theme.css" in files)
     ):
         raise ValueError("Read-only template file")
     if name.startswith("backend/migrations/") and name in old:
@@ -413,59 +419,14 @@ def edit(roles, request, files, old, previous, check):
             "使用 console 时保留其控件名称和行为。已有参考未覆盖的功能必须自行实现。"
         )
     )
-    dialogue = {
-        "任务": request,
-        **backend_hint(files, request, previous),
-        **frontend_hint(files, request, previous),
-        "只读接口签名": files.get("frontend/src/service.generated.ts", "")[-3000:],
-        "可用工具": sorted(toolkit.register("ER", standalone)),
-        "只读范例": {**toolkit.GUIDES, **{k: v[0] for k, v in CATALOG.items()}},
-        "可核查的命令": toolkit.CHECKS,
-        "前端依赖": files.get("frontend/package.json", ""),
-        "已有迁移摘要": {
-            k: "\n".join(
-                s[:150]
-                for s in val.splitlines()
-                if s.strip().startswith(("revision", "down_revision"))
-            )[:380]
-            for k, val in files.items()
-            if k.startswith("backend/migrations/versions/")
-        },
-        "目录及版本": summary(files),
-        "参考库": {} if standalone else {k: v[0] for k, v in CATALOG.items()},
-        "模型": files.get("backend/app/models.py", "")[:3000],
-        "子路由": {
-            k: v[:2200]
-            for k, v in list(files.items())
-            if standalone
-            and k.startswith("backend/app/")
-            and k.endswith(".py")
-            and k
-            not in (
-                "backend/app/api.py",
-                "backend/app/main.py",
-                "backend/app/db.py",
-                "backend/app/models.py",
-            )
-            and v
-            and len(files) < 40
-        },
-        "上一次工具结果": previous,
-        "已完成修改": [
-            k
-            for k, v in files.items()
-            if old.get(k) != v and not k.endswith((".lock", "-lock.json"))
-        ],
-        "服务端路由": files["backend/app/api.py"][:4300],
-        "已装入的记录接口": files.get("backend/app/collection.py", "")[:2300],
-        "已有样式": files["frontend/src/styles.css"][:1300],
-        "上轮工具错误": request.get("工具错误", []),
-        "当前页面": files["frontend/src/App.tsx"][:3500],
-        "接口": files["frontend/src/http.ts"],
-        "项目规则": files["AGENTS.md"],
-    }
+    dialogue = prepare(request, files, old, previous, standalone)
+    dialogue.update(backend_hint(files, request, previous))
+    dialogue.update(frontend_hint(files, request, previous))
     result = roles.ask(
         Batch,
+        "按设计规范的布局、层级与窄屏规则实现，优先使用 var(--atoms-paper)、--atoms-ink、--atoms-accent、--atoms-on-accent、--atoms-display、--atoms-space、--atoms-radius。"
+        "主题存在时 frontend/src/main.tsx 和 atoms-theme.css 由平台维护且只读，不重复定义。显式用户要求优先，局部修改保持其余布局。用页内状态或有效锚点实现导航，图片使用内联 SVG 或 data URI，避免死链与未实现的按钮。"
+        "当前源码是节选，未列出内容按需 read/search。变更已有长文件先读相关行再 patch，禁止凭节选覆盖完整文件。"
         "当前阶段有值时，只实施该阶段目标，依赖上一阶段工作副本。每一阶段都有独立编译测试，保持默认入口可运行。阶段任务完成就 finish，切勿提前包办后续阶段。最后一段完整联调，返修覆盖全部功能。优先使用当前源码，旧快照仅供参考。"
         "完成前逐项检查本阶段原文和可观察结果。保留明确的名称、单位、精度、上下界、禁止行为和修改范围。"
         "检查从实际用户入口到产生结果的完整路径，覆盖错误状态和恢复，不可用常量答案、占位控件或演示数据代替逻辑。"

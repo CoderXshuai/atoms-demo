@@ -102,6 +102,64 @@ def test_real_browser_distinguishes_titles_and_new_rejections(tmp_path):
     assert [r["passed"] for r in rows] == [True, False, True, False, False, False], rows
 
 
+def test_rebind_new_validation_only_on_fresh_independent_run(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<main><form><input data-test="name">
+      <button type="button" data-test="go" onclick="show()">Confirm</button></form>
+      <p data-test="records">original</p><p data-test="local-error"></p>
+      <p data-test="other-error"></p><p data-test="prior-error">请输入原有字段</p></main>
+      <script>function show() {
+        const v=document.querySelector('input').value
+        const el=t=>document.querySelector('[data-test='+t+']')
+        if(v!=='noop') el('local-error').innerText=v==='network'?'网络连接无效':'请填写有效名称'
+        if(v==='ambiguous') el('other-error').innerText='请选择类型'
+        if(v==='write') el('records').innerText='original + extra'
+      }</script>"""
+    draft = [
+        dict(
+            check(
+                [
+                    step("watchUnchanged", "original", "records"),
+                    step("fill", v, "name"),
+                    step("click", "", "go"),
+                    step("wait", "NONEMPTY", "remote-error"),
+                ],
+                "original",
+            ),
+            target="records",
+            title=v,
+        )
+        for v in ["reject", "ambiguous", "network", "noop", "write"]
+    ]
+    cases, _ = qa.prepare(draft, [], "非法输入提示错误", {"requirements": [{"proof": "rejection"}]})
+    original = deepcopy(cases)
+
+    def verify(batch):
+        return execute(cfg, assemble([]), "qa", html=html, cases=batch)["checks"]
+
+    failures = verify(cases)
+    assert not any(r["passed"] for r in failures), failures
+    fixes = qa.repair_readers(cases, failures)
+    assert [item["index"] for item in fixes] == [0, 4], failures
+    assert fixes[0]["validationTarget"] == "local-error"
+    assert not qa.repair_readers(draft, failures)
+    with pytest.raises(ExecutionError):
+        qa.executable(cases, [dict(fixes[0], value="changed")])
+    again = qa.executable(cases, fixes)
+    rows = verify([again[0], again[4]])
+    assert rows[0]["passed"] and not rows[1]["passed"], rows
+    assert "local-error" in str(rows[0]["observations"])
+    assert cases == original
+
+
 def test_reject_contradictory_or_malformed_readers():
     with pytest.raises(ValueError, match="同时"):
         acceptance.bind_browser_checks(

@@ -1070,7 +1070,9 @@ def perform(flow, parent):
                 if update(
                     "QA",
                     "retry",
-                    f"已将 {len(fixes)} 项检查改为逐条核对同一条记录的字段，正在重新检查。"
+                    "正在重新确认提交后出现的输入错误提示，其他检查照常执行。"
+                    if any("validationTarget" in f for f in fixes)
+                    else f"已将 {len(fixes)} 项检查改为逐条核对同一条记录的字段，正在重新检查。"
                     if fixes
                     else "正在重新确认页面控件和检查结果。",
                     "testing",

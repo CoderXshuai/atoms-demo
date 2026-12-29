@@ -278,14 +278,37 @@ def infer_fields(value, records):
     return None
 
 
+def validation_step(case, item):
+    index = item.get("step")
+    steps = case.get("steps", [])
+    if not isinstance(index, int) or not 0 <= index < len(steps):
+        return False
+    step = steps[index]
+    target = item.get("validationTarget", "")
+    return (
+        step.get("readAs") == "validation"
+        and step["action"] == "wait"
+        and step["target"] == item["target"]
+        and step["value"] == item["value"]
+        and target != step["target"]
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,72}", target)
+        and re.search(r"error|alert|invalid|validation", target, re.I)
+    )
+
+
 def repair_readers(cases, checks):
     targets = {}
     failed = {}
+    fixes = []
     for index, (case, check) in enumerate(zip(cases, checks, strict=False)):
         diagnostic = check.get("diagnostic")
         if not diagnostic or check["passed"] or not case.get("contains") or case.get("selector"):
             continue
         target, value = diagnostic["target"], diagnostic["value"]
+        if "validationTarget" in diagnostic:
+            if check.get("category") == "locator" and validation_step(case, diagnostic):
+                fixes.append(dict(index=index, **diagnostic))
+            continue
         assertions = [
             (case["target"], case["expected"]),
             *(
@@ -298,7 +321,6 @@ def repair_readers(cases, checks):
             continue
         targets.setdefault(target, []).append(diagnostic["records"])
         failed[index] = [v for v in dict.fromkeys(assertions) if v[0] == target]
-    fixes = []
     # A scenario stops at the first failed step. Reuse only an unambiguous
     # field partition observed on the same target in this isolated QA pass.
     # Each assertion is executed again on its own fresh data.
@@ -388,6 +410,18 @@ def executable(cases, readers):
     result = [dict(c) for c in cases]
     for item in readers:
         case = result[item["index"]]
+        if "validationTarget" in item:
+            if not validation_step(case, item):
+                raise ExecutionError("错误提示与冻结步骤不一致。")
+            steps = list(case["steps"])
+            i = item["step"]
+            steps[i] = {
+                **steps[i],
+                "target": item["validationTarget"],
+                "reboundFrom": item["target"],
+            }
+            case["steps"] = steps
+            continue
         if "measurementUnits" in item:
             case["rowUnits"] = item["measurementUnits"]
             continue

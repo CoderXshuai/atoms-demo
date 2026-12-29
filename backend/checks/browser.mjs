@@ -450,11 +450,40 @@ try {
               n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
             ),
         )
+      // A client-side rejection may use a different notice than a server-side
+      // failure. A missing locator can suggest a retry, never pass this run.
+      const notices = (button) => button.evaluate((trigger) => {
+        const scope = trigger.closest('dialog,main,[role=main],body')
+        if (!scope) return []
+        const forms = scope.querySelectorAll('form')
+        return [...scope.querySelectorAll('[data-test]')].flatMap((node) => {
+          const target = node.getAttribute('data-test')
+          const form = node.closest('form')
+          if (!/error|alert|invalid|validation/i.test(target) ||
+              !/^[a-zA-Z0-9_-]{1,72}$/.test(target) ||
+              (form && form !== trigger.closest('form')) || (!form && forms.length > 1) ||
+              !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return []
+          const text = node.innerText.trim()
+          return text ? [{ target, text: text.slice(0, 240) }] : []
+        })
+      })
+      let submit, previousNotices = []
+      const newValidation = async () => {
+        if (!submit || inFlight.size || runtimeErrors.length || await submit.count() !== 1) return
+        const fresh = (await notices(submit)).filter((m) => !previousNotices.some((p) => p.text === m.text))
+        if (fresh.length !== 1) return
+        const { target, text } = fresh[0]
+        if (!/请输入|请选择|请填写|不能为空|必须|无效|不合法|不正确|invalid input|required|please enter/i.test(text) ||
+            /网络|服务|超时|连接|系统|加载|请求失败|network|server|timeout/i.test(text)) return
+        if (await find(target).count() === 1) return target
+      }
       const validationTargets = [...new Set([...steps, c].filter((s) => s.readAs === 'validation').map((s) => s.target))]
       const beforeSubmit = new Map()
       const stillVisible = async (s) => {
         const el = find(s.target)
         const value = reader(s.target, s.value)
+        if (s.reboundFrom && ((await visibleValues(find(s.reboundFrom))).length ||
+            await newValidation() !== s.target)) return false
         if (s.readAs || structured(value))
           return (await readStructured(el, value, s.readAs, beforeSubmit.get(s.target), c.rowUnits)).ok
         if (s.action === 'heading' || s.action === 'placeholder') {
@@ -474,7 +503,9 @@ try {
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i]
         const el = find(s.target)
-        if (s.action === 'click') {
+        if (s.action === 'click' && validationTargets.length) {
+          submit = el
+          previousNotices = await notices(el)
           for (const target of validationTargets)
             beforeSubmit.set(target, (await visibleValues(find(target))).map((text) => text.trim()))
         }
@@ -600,8 +631,15 @@ try {
           }
           if (!matched) {
             await diagnose(s.target, s.value, el)
+            if (s.action === 'wait' && s.readAs === 'validation' && !s.reboundFrom &&
+                !(await visibleValues(el)).length) {
+              const validationTarget = await newValidation()
+              if (validationTarget && validationTarget !== s.target)
+                diagnostic = { target: s.target, value: s.value, step: i, validationTarget }
+            }
             throw Error('Timeout waiting for visible text: ' + s.target + ' ' + s.value.slice(0, 110))
           }
+          if (s.reboundFrom) observations.push(s.reboundFrom + ' → ' + s.target + ' · 已确认提交后新出现的输入错误提示')
           seen.add(JSON.stringify([s.target, s.value]))
           if (s.action === 'watchRemoval') removed.push(s)
           if (s.action === 'watchUnchanged')

@@ -123,6 +123,8 @@ def prepare(cases, controls, goal, plan=None):
         if sum(c["test"] == item["test"] for c in controls) > 1:
             known.pop(item["test"], None)
     units = row_units(cases, goal, plan)
+    # A draft may include a unit in the field itself. Preserve the full expectation.
+    measures = {**units, **{v + u: u for v, u in units.items()}}
     compiled, changes = [], []
     for case in cases:
         steps = list(case.get("steps", []))
@@ -140,12 +142,12 @@ def prepare(cases, controls, goal, plan=None):
             ),
         ]
         labels = {
-            v: units[v]
+            v: measures[_compact(v)]
             for spec in specs
             if spec.startswith("ROWS:")
             for row in json.loads(spec[5:])
             for v in row
-            if v in units
+            if _compact(v) in measures
         }
         if labels:
             case = {**case, "rowUnits": labels}

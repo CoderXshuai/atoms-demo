@@ -176,6 +176,17 @@ const readStyles = (page, options) => page.evaluate((rules) => {
   return { ok, actual: details.join('，') }
 }, options)
 
+// A labelled measurement is still one field. Only use it when the brief
+// binds the unit and there is no other measurement in that unit in the row.
+function matchesMeasurement(record, value, unit) {
+  if (!unit) return false
+  const full = value.endsWith(unit) ? value : value + unit
+  const readings = record.map((cell) =>
+    cell.trim().match(/^(?:\p{L}[\p{L} _-]{0,23}[:：]\s*)?(-?\d+(?:\.\d+)?)\s*(\p{L}+|%)$/u)
+  ).filter((m) => m && m[2] === unit)
+  return readings.length === 1 && readings[0][1] + unit === full ? readings[0][0] : false
+}
+
 function matchRecords(records, wanted, units = {}) {
   if (!Array.isArray(wanted) || !wanted.length) return false
   let index = 0
@@ -185,7 +196,12 @@ function matchRecords(records, wanted, units = {}) {
     const values = record.map(compact)
     if (fields.every((field) => {
       const unit = Object.hasOwn(units, field) ? units[field] : ''
-      const pos = values.findIndex((v) => v === compact(field) || (unit && v === compact(field) + unit))
+      const expected = compact(field)
+      let pos = values.findIndex((v) => v === expected || (unit && !expected.endsWith(unit) && v === expected + unit))
+      if (pos < 0) {
+        const measurement = matchesMeasurement(record, expected, unit)
+        if (measurement) pos = values.indexOf(compact(measurement))
+      }
       if (pos < 0) return false
       values.splice(pos, 1)
       return true

@@ -319,6 +319,44 @@ def test_real_browser_checks_bound_units_and_fills_before_nonempty(tmp_path):
     assert [r["passed"] for r in rows] == [True, False, False, False, False, False], rows
 
 
+def test_browser_checks_labelled_measurements_in_one_record(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    samples = [
+        ["人数：21 人", "用时: 3.50 小时", "登记：09:18"],
+        ["人数：121 人", "用时：3.50 小时"],
+        ["人数：21 人", "用时：3.5 小时"],
+        ["人数：21 人", "用时：3.50 分钟"],
+        ["人数：21 人", "原用时：3.50 小时", "新用时：4.00 小时"],
+        ["人数：21 人", "用时：3.50 小时未确认"],
+    ]
+    html = "".join(
+        f'<ul data-test="row{i}"><li>' + "".join(f"<p>{v}</p>" for v in row) + "</li></ul>"
+        for i, row in enumerate(samples)
+    )
+    plan = {"acceptance": ["展示 21 人和 3.50 小时"]}
+    bare = 'ROWS:[["21","3.50"]]'
+    measured = 'ROWS:[["21 人","3.50 小时"]]'
+    draft = [dict(check([], bare), target=f"row{i}", title=str(i)) for i in range(len(samples))]
+    draft.append(
+        dict(check([step("wait", measured, "row0")], measured), target="row0", title="with units")
+    )
+    cases, _ = qa.prepare(draft, [], "按人统计", plan)
+    assert cases[-1]["expected"] == measured and cases[-1]["steps"] == draft[-1]["steps"]
+    cases.extend(qa.prepare([dict(draft[0], title="strict")], [], "逐字显示", plan)[0])
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, False, False, False, False, True, False], (
+        rows
+    )
+
+
 def test_browser_checks_painted_background_not_covered_css_or_accent(tmp_path):
     import os
 

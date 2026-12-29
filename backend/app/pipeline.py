@@ -909,7 +909,7 @@ def perform(flow, parent):
                         c for c in prior if (c.get("selector"), c.get("property")) not in props
                     ]
                 compiled, changes = qa_signals.prepare(
-                    initial + extra, surface.get("dom", []), job["text"]
+                    initial + extra, surface.get("dom", []), job["text"], state["plan"]
                 )
                 changes = [*state.get("_qa_draft_changes", []), *changes]
                 if changes:

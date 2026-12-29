@@ -37,6 +37,71 @@ def test_prepare_retains_input_and_never_changes_a_declared_default():
         assert qa.prepare(suite, dom, goal) == (suite, [])
 
 
+def test_display_readers_keep_literals_and_scope_before_freeze():
+    visible = {"requirements": [{"proof": "visible"}]}
+    reject = {"requirements": [{"proof": "rejection"}]}
+    home = check([], "价格 时间 地点")
+    invalid = dict(check([step("click", "", "submit")], "error"), target="form-error")
+    goal = "展示价格、时间和地点。"
+    before = deepcopy([home, invalid])
+    compiled, audit = qa.prepare([home], [], goal, visible)
+    assert compiled[0]["readAs"] == "headings" and audit
+    error = "非法输入提示错误，不得新增记录。"
+    compiled, audit = qa.prepare([invalid], [], error, reject)
+    assert compiled[0]["readAs"] == "validation" and audit
+    assert compiled[0]["expected"] == "error" and before == [home, invalid]
+    for case, text, plan in (
+        (home, "标题原样展示价格 时间 地点", visible),
+        (home, "展示价格和时间", visible),
+        (check([], "1000 8.00"), "1000 克，8.00 元", visible),
+        (invalid, "非法输入提示错误，必须显示 error", reject),
+        (invalid, "非法输入提示错误「输入不对」", reject),
+        (invalid, error, visible),
+        (dict(invalid, steps=[]), error, reject),
+        (dict(invalid, target="result"), error, reject),
+        (dict(invalid, expected="只允许正整数"), error, reject),
+    ):
+        assert qa.prepare([case], [], text, plan) == ([case], [])
+
+
+def test_real_browser_distinguishes_titles_and_new_rejections(tmp_path):
+    import os
+
+    if os.getenv("ATOMS_LINUX_TESTS") != "1":
+        pytest.skip("Requires isolated Chromium")
+    from app.config import Settings
+    from app.executor import execute
+    from app.workspace import assemble
+
+    cfg = Settings(_env_file=None, data_dir=tmp_path, hosted=False)
+    html = """<main data-test="data"><h2>日期</h2>星期一<h2>地点</h2>广场
+    <h2 hidden>票价</h2>票价<div data-test="records">old</div>
+    <div data-test="form-error" role="alert">请检查输入</div>
+    <button data-test="noop">No change</button>
+    <button data-test="ok" onclick="document.querySelector('[role=alert]').innerText='已保存'">Save</button>
+    <button data-test="reject" onclick="document.querySelector('[role=alert]').innerText='请输入正整数'">Reject</button>
+    <button data-test="write" onclick="document.querySelector('[role=alert]').innerText='请输入正整数';document.querySelector('[data-test=records]').innerText='new'">Bad write</button></main>"""
+    home, _ = qa.prepare(
+        [check([], "日期 地点"), check([], "日期 票价")],
+        [],
+        "显示日期、地点和票价",
+        {"requirements": [{"proof": "visible"}]},
+    )
+    draft = [
+        dict(
+            check([step("watchUnchanged", "old", "records"), step("click", "", action)], "error"),
+            target="form-error",
+        )
+        for action in ("reject", "noop", "ok", "write")
+    ]
+    forms, _ = qa.prepare(
+        draft, [], "非法输入提示错误，不得新增记录", {"requirements": [{"proof": "rejection"}]}
+    )
+    cases = [dict(c, title=str(i)) for i, c in enumerate(home + forms)]
+    rows = execute(cfg, assemble([]), "qa", html=html, cases=cases)["checks"]
+    assert [r["passed"] for r in rows] == [True, False, True, False, False, False], rows
+
+
 def test_reject_contradictory_or_malformed_readers():
     with pytest.raises(ValueError, match="同时"):
         acceptance.bind_browser_checks(

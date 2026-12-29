@@ -55,7 +55,34 @@ def guard_rejections(cases, plan, goal):
     return compiled, changes
 
 
-def prepare(cases, controls, goal):
+def display_reader(text, target, proofs, goal, actions):
+    """Choose how to read an ambiguous draft, from the brief only, before freezing."""
+    if not proofs or text.casefold() in goal.casefold():
+        return None
+    if proofs == {"visible"} and not actions - {"wait"}:
+        labels = text.split()
+        if (
+            2 <= len(labels) <= 8
+            and len(set(labels)) == len(labels)
+            and all(re.fullmatch(r"[\u3400-\u9fff]{2,18}", s) and s in goal for s in labels)
+            and not re.search(r"逐字|连续(?:显示|文本)|原样|同一行|精确|顺序|依次", goal)
+        ):
+            return "headings"
+    if (
+        "rejection" in proofs
+        and "click" in actions
+        and text.casefold() in {"error", "错误", "错误提示", "nonempty"}
+        and re.search(r"(?:error|alert|invalid|validation)", target, re.I)
+        and re.search(r"提示错误|错误提示|报错|显示错误|提示.*(?:无效|非法)", goal)
+        and not re.search(
+            r"(?:提示|报错|错误|文案)[^，。；\n]{0,10}[「“‘\"'：:]|逐字|原样|精确", goal
+        )
+    ):
+        return "validation"
+    return None
+
+
+def prepare(cases, controls, goal, plan=None):
     """Compile unambiguous browser steps before sealing, without editing the draft."""
     known = {item["test"]: item for item in controls}
     for item in controls:
@@ -64,11 +91,31 @@ def prepare(cases, controls, goal):
     compiled, changes = [], []
     for case in cases:
         steps = list(case.get("steps", []))
-        if case.get("kind", "browser") != "browser" or not steps:
+        if case.get("kind", "browser") != "browser" or case.get("selector"):
             compiled.append(case)
             continue
         original = list(steps)
         reasons = []
+        links = (plan or {}).get("requirements", [])
+        proofs = {links[r - 1]["proof"] for r in case.get("rules", []) if 0 < r <= len(links)}
+        actions = set()
+        readings = {}
+        for i, item in enumerate(
+            [*steps, dict(action="wait", target=case["target"], value=case["expected"])]
+        ):
+            if item["action"] == "wait" and case.get("contains"):
+                mode = display_reader(item["value"], item["target"], proofs, goal, actions)
+                if mode and (mode != "headings" or all(s["action"] == "wait" for s in steps)):
+                    readings[i] = mode
+                    if i == len(steps):
+                        case = {**case, "readAs": mode}
+                    else:
+                        steps[i] = {**item, "readAs": mode}
+            actions.add(item["action"])
+        if "headings" in readings.values():
+            reasons.append("按需求分别核对每个可见标题，不要求相邻排版")
+        if "validation" in readings.values():
+            reasons.append("检查提交后新出现的错误提示，保留原有的写入检查")
         for i, step in enumerate(steps):
             if step["action"] != "wait" or not step["value"]:
                 continue
@@ -94,7 +141,15 @@ def prepare(cases, controls, goal):
                 reasons.append("核对所属区块的唯一标题")
         compiled.append({**case, "steps": steps})
         if reasons:
-            changes.append(dict(title=case["title"], reasons=reasons, before=original, after=steps))
+            changes.append(
+                dict(
+                    title=case["title"],
+                    reasons=reasons,
+                    before=original,
+                    after=steps,
+                    readings=readings,
+                )
+            )
     return compiled, changes
 
 

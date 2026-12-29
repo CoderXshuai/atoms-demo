@@ -156,7 +156,27 @@ function matchRecords(records, wanted) {
 }
 
 const structured = (value) => /^(ROWS:|MIN_ROWS:|NONEMPTY$)/.test(value)
-const readStructured = async (el, value) => {
+const readStructured = async (el, value, readAs, before) => {
+  if (readAs === 'headings') {
+    const titles = await el.evaluateAll((nodes) => {
+      const visible = (n) => n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      const roots = nodes.filter(visible)
+      if (roots.length !== 1) return []
+      return [...roots[0].querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')]
+        .filter(visible).map((n) => n.innerText.trim()).slice(0, 80)
+    })
+    const labels = value.trim().split(/\s+/)
+    return { ok: labels.every((s) => titles.includes(s)), actual: titles.join(' · ').slice(0, 280) }
+  }
+  if (readAs === 'validation') {
+    const messages = await el.evaluateAll((nodes) => nodes.filter((n) =>
+      n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    ).map((n) => n.innerText.trim()))
+    const text = messages[0] || ''
+    const invalid = /请输入|请选择|请填写|请检查|不能为空|不得|不能|必须|不允许|无效|不合法|有误|不正确|失败|错误|不支持|超出|invalid|required|must be|please enter|not allowed/i
+    const ok = messages.length === 1 && before && !before.includes(text) && invalid.test(text)
+    return { ok: !!ok, actual: messages.join(' · ').slice(0, 240) }
+  }
   if (value === 'NONEMPTY') {
     const texts = await el.evaluateAll((nodes) => nodes.filter((n) =>
       n.checkVisibility({ opacityProperty: true, visibilityProperty: true })
@@ -284,7 +304,7 @@ try {
             body: data.dist[url.pathname.slice(1)],
           })
         }
-        if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html })
+        if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
         if (/^\/__qa_fonts\/noto-sans-sc-[a-z0-9-]+\.woff2$/.test(url.pathname)) {
           const path = new URL('files/' + url.pathname.split('/').pop(), fonts)
           return route.fulfill({ contentType: 'font/woff2', body: readFileSync(path) })
@@ -362,10 +382,13 @@ try {
               n.matches('input:not([type=password]), textarea, select') ? n.value : n.innerText,
             ),
         )
+      const validationTargets = [...new Set([...steps, c].filter((s) => s.readAs === 'validation').map((s) => s.target))]
+      const beforeSubmit = new Map()
       const stillVisible = async (s) => {
         const el = find(s.target)
         const value = reader(s.target, s.value)
-        if (structured(value)) return (await readStructured(el, value)).ok
+        if (s.readAs || structured(value))
+          return (await readStructured(el, value, s.readAs, beforeSubmit.get(s.target))).ok
         if (s.action === 'heading' || s.action === 'placeholder') {
           const matches = (await inspectPage(page)).filter((v) => v.test === (data.bindings?.[s.target] || s.target))
           return matches.length === 1 && matches[0][s.action] === s.value &&
@@ -383,6 +406,10 @@ try {
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i]
         const el = find(s.target)
+        if (s.action === 'click') {
+          for (const target of validationTargets)
+            beforeSubmit.set(target, (await visibleValues(find(target))).map((text) => text.trim()))
+        }
         if (s.action === 'reload') {
           await page.reload()
           if (removed.length) {
@@ -522,7 +549,7 @@ try {
       if (c.contains && !c.property) c.tableSpec = tableSpec(c.expected)
       const targets = c.selector ? page.locator(c.selector).first() : find(c.target)
       const mode = reader(c.target, c.expected)
-      const isStructured = c.contains && !c.property && !c.selector && structured(mode)
+      const isStructured = c.contains && !c.property && !c.selector && (c.readAs || structured(mode))
       // A text assertion can refer to one row in a repeated list. Keep actions
       // and property checks strict, and never concatenate text across rows.
       const anyRow = c.contains && !c.property && !c.selector && !c.tableSpec && !isStructured
@@ -566,7 +593,7 @@ try {
           actual = c.structured.actual
           break
         }
-        if (isStructured) c.structured = await readStructured(targets, mode)
+        if (isStructured) c.structured = await readStructured(targets, mode, c.readAs, beforeSubmit.get(c.target))
         actual = isStructured ? c.structured.actual : c.property
           ? await el.evaluate((n, p) => getComputedStyle(n).getPropertyValue(p), c.property)
           : c.tableSpec
